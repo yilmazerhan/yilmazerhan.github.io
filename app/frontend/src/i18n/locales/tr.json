@@ -310,10 +310,11 @@
     "restore": "Geri Yükle",
     "hard_delete": "Kalıcı Sil",
     "confirm_hard_delete": "Bu kullanıcıyı kalıcı olarak silmek istediğinizden emin misiniz? Bu işlem geri alınamaz.",
-    "confirm_restore": "Bu kullanıcıyı geri yüklemek istiyor musunuz?",
+    "confirm_restore": "Bu kullanıcıyı geri yüklemek istiyor musunuz? Hesap pasif olarak geri gelir; giriş yapabilmesi için ayrıca etkinleştirmeniz gerekir.",
     "restored": "Kullanıcı başarıyla geri yüklendi.",
     "deleted_permanently": "Kullanıcı kalıcı olarak silindi.",
-    "email_change_note": "Email değişikliği yalnızca süper admin tarafından yapılabilir."
+    "email_change_note": "Email değişikliği yalnızca süper admin tarafından yapılabilir.",
+    "self_edit_locked": "Kendi rolünüzü veya aktiflik durumunuzu değiştiremezsiniz."
   },
   "permissions": {
     "edit_title": "Yetki Düzenle",

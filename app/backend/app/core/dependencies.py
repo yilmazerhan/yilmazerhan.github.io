@@ -39,7 +39,10 @@ async def get_current_user(
     if not user:
         raise AuthenticationError("Kullanıcı bulunamadı.")
     if not user.is_active:
-        raise ForbiddenError("Hesabınız henüz aktive edilmemiş.")
+        # 401, not 403: the credential no longer authenticates anyone. The web
+        # client reacts to 401 by trying a refresh, which is refused for an
+        # inactive account, and logs out instead of staying half-logged-in.
+        raise AuthenticationError("Hesabınız aktif değil.")
     return user
 
 

@@ -83,4 +83,8 @@ class PasswordResetToken(Base):
     token_hash: Mapped[str] = mapped_column(String(255), unique=True, nullable=False, index=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     used: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # "activation" (account e-mail verification) or "reset" (forgotten password).
+    # Each endpoint accepts only its own kind; a reset link must never activate
+    # a deactivated account.
+    purpose: Mapped[str] = mapped_column(String(20), nullable=False, default="reset", server_default="reset")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

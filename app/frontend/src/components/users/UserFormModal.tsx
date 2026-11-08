@@ -34,6 +34,9 @@ export default function UserFormModal({ user, onClose }: Props) {
   const isEdit = !!user
   const currentUser = useAuthStore((s) => s.user)
   const isSuperAdmin = currentUser?.role === 'superadmin'
+  // The backend refuses changing your own role or deactivating yourself
+  // (it could leave the system without an active superadmin).
+  const isSelf = isEdit && user?.id === currentUser?.id
 
   const [email, setEmail] = useState(user?.email || '')
   const [username, setUsername] = useState(user?.username || '')
@@ -171,6 +174,8 @@ export default function UserFormModal({ user, onClose }: Props) {
             <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{t('users.role')}</label>
             <select
               value={role}
+              disabled={isSelf}
+              title={isSelf ? t('users.self_edit_locked') : undefined}
               onChange={(e) => setRole(e.target.value as 'superadmin' | 'team_manager' | 'user')}
               className="w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-white text-sm focus:outline-none focus:ring-2 focus:ring-primary-500"
             >
@@ -186,6 +191,8 @@ export default function UserFormModal({ user, onClose }: Props) {
                 type="checkbox"
                 id="is_active"
                 checked={isActive}
+                disabled={isSelf}
+                title={isSelf ? t('users.self_edit_locked') : undefined}
                 onChange={(e) => setIsActive(e.target.checked)}
                 className="rounded"
               />

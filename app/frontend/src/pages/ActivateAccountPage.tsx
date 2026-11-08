@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useParams, useNavigate, Link } from 'react-router-dom'
 import { CheckCircle, XCircle, Loader2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -10,6 +10,9 @@ export default function ActivateAccountPage() {
   const { t } = useTranslation()
   const [status, setStatus] = useState<'loading' | 'success' | 'error'>('loading')
   const [message, setMessage] = useState('')
+  // The activation link is single-use. StrictMode runs effects twice in
+  // development, and the second POST would report "already used".
+  const requested = useRef(false)
 
   useEffect(() => {
     if (!token) {
@@ -18,6 +21,8 @@ export default function ActivateAccountPage() {
       return
     }
 
+    if (requested.current) return
+    requested.current = true
     apiClient.post(`/auth/activate/${token}`)
       .then(() => {
         setStatus('success')

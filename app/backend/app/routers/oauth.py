@@ -345,8 +345,8 @@ async def authorize_submit(request: Request, db: Annotated[AsyncSession, Depends
         user = await AuthService(db).authenticate(username, password, ip=ip,
                                                   user_agent=request.headers.get("user-agent"))
     except (AuthenticationError, ForbiddenError) as e:
-        # Re-render with the error. Status 200 keeps the transaction (e.g. a
-        # password rehash is irrelevant here, but nothing is written on failure).
+        # Re-render the form with the error. The 401 rolls the request
+        # transaction back; nothing needs to persist from a failed login.
         return _consent_page(company, color, client.client_name, redirect_uri, params,
                              username=username, error=e.detail, status_code=401)
 

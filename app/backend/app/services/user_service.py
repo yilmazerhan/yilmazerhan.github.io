@@ -236,6 +236,13 @@ class UserService:
     ) -> User:
         user = await self.get_by_id(user_id)
 
+        demoting = role is not None and role != user.role and user.role in ("superadmin", "team_manager")
+        deactivating = is_active is False and user.is_active
+        if user.id == requester.id and (deactivating or (role is not None and role != user.role)):
+            raise ForbiddenError("Kendi rolünüzü veya aktiflik durumunuzu değiştiremezsiniz.")
+        if user.role == "superadmin" and (deactivating or (role is not None and role != "superadmin")):
+            await self._ensure_other_active_superadmin(user.id)
+
         # Managers can only update users who share one of their managed teams (junction table)
         if requester.role == "team_manager":
             # Use junction table — not the denormalized team_id FK which may lag behind
@@ -276,14 +283,18 @@ class UserService:
                         )
                     raise ConflictError("Bu email adresi başka bir kullanıcı tarafından kullanılıyor.")
                 user.email = new_email
-                # Whoever controls the new address can reset the password;
-                # AI connections made under the old identity must not carry over.
-                from app.services.oauth_service import revoke_all_grants
-                await revoke_all_grants(self.db, user.id)
+                # A reset link already mailed to the old address, or an AI
+                # connection made under the old identity, must not carry over.
+                from app.services.credentials import revoke_user_credentials
+                await revoke_user_credentials(self.db, user.id, sessions=False)
 
         if full_name is not None:
             user.full_name = full_name
         if role is not None:
+            if demoting and role == "user":
+                # A plain user cannot stay a team's manager.
+                fallback = await self._get_fallback_superadmin(user.id)
+                await self._reassign_managed_teams(user, fallback)
             user.role = role
         if team_id is not None:
             team_exists = await self.db.execute(select(Team).where(Team.id == team_id))
@@ -298,10 +309,14 @@ class UserService:
                 .on_conflict_do_nothing()
             )
         if is_active is not None:
-            if user.is_active and not is_active:
-                # Otherwise reactivating the account would revive old AI connections.
-                from app.services.oauth_service import revoke_all_grants
-                await revoke_all_grants(self.db, user.id)
+            if deactivating:
+                # End everything that can act as the user; otherwise reactivating
+                # the account later would revive old sessions, links and AI apps.
+                from app.services.credentials import revoke_user_credentials
+                await revoke_user_credentials(self.db, user.id)
+                if user.role in ("superadmin", "team_manager"):
+                    fallback = await self._get_fallback_superadmin(user.id)
+                    await self._reassign_managed_teams(user, fallback)
             user.is_active = is_active
         if preferred_language is not None:
             if preferred_language not in ("tr", "en"):
@@ -317,6 +332,41 @@ class UserService:
         # outside the async context during serialization).
         await self.db.refresh(user, attribute_names=["team"])
         return user
+
+    async def update_own_profile(
+        self,
+        user: User,
+        full_name: Optional[str] = None,
+        preferred_language: Optional[str] = None,
+        preferred_theme: Optional[str] = None,
+    ) -> User:
+        """The fields every user may change on their own account. Kept apart from
+        update_user, whose team-manager scoping rules are about managing others."""
+        if full_name is not None:
+            user.full_name = full_name
+        if preferred_language is not None:
+            if preferred_language not in ("tr", "en"):
+                raise ValidationError("Geçersiz dil seçimi.")
+            user.preferred_language = preferred_language
+        if preferred_theme is not None:
+            if preferred_theme not in ("light", "dark"):
+                raise ValidationError("Geçersiz tema seçimi.")
+            user.preferred_theme = preferred_theme
+        await self.db.flush()
+        await self.db.refresh(user, attribute_names=["team"])
+        return user
+
+    async def _ensure_other_active_superadmin(self, user_id: uuid.UUID) -> None:
+        count = await self.db.execute(
+            select(func.count()).where(
+                User.role == "superadmin",
+                User.is_deleted == False,
+                User.is_active == True,
+                User.id != user_id,
+            )
+        )
+        if count.scalar_one() == 0:
+            raise ForbiddenError("Son aktif superadmin hesabı devre dışı bırakılamaz veya rolü düşürülemez.")
 
     async def _get_fallback_superadmin(self, exclude_user_id: uuid.UUID) -> Optional[User]:
         """Return the superuser account (or any active superadmin) to inherit manager duties."""
@@ -366,13 +416,8 @@ class UserService:
         user = await self.get_by_id(user_id)
         if user.id == requester.id:
             raise ForbiddenError("Kendi hesabınızı silemezsiniz.")
-        if user.role == "superadmin" and requester.role == "superadmin":
-            # Count remaining superadmins
-            count_result = await self.db.execute(
-                select(func.count()).where(User.role == "superadmin", User.is_deleted == False)
-            )
-            if count_result.scalar_one() <= 1:
-                raise ForbiddenError("Son superadmin hesabı silinemez.")
+        if user.role == "superadmin":
+            await self._ensure_other_active_superadmin(user.id)
 
         # Reassign managed teams before marking deleted
         if user.role in ("superadmin", "team_manager"):
@@ -381,8 +426,8 @@ class UserService:
 
         user.is_deleted = True
         user.is_active = False
-        from app.services.oauth_service import revoke_all_grants
-        await revoke_all_grants(self.db, user.id)
+        from app.services.credentials import revoke_user_credentials
+        await revoke_user_credentials(self.db, user.id)
         await self.db.flush()
 
     async def change_own_password(self, user: User, old_password: str, new_password: str) -> None:
@@ -390,13 +435,8 @@ class UserService:
         if not verify_password(old_password, user.hashed_password):
             raise ForbiddenError("Mevcut şifre hatalı.")
         user.hashed_password = hash_password(new_password)
-        from sqlalchemy import update as sa_update
-        from app.models.user import RefreshToken
-        await self.db.execute(
-            sa_update(RefreshToken).where(RefreshToken.user_id == user.id).values(revoked=True)
-        )
-        from app.services.oauth_service import revoke_all_grants
-        await revoke_all_grants(self.db, user.id)
+        from app.services.credentials import revoke_user_credentials
+        await revoke_user_credentials(self.db, user.id)
         await self.db.flush()
 
     async def admin_set_password(self, target_user_id: uuid.UUID, new_password: str, requester: User) -> None:
@@ -430,19 +470,18 @@ class UserService:
         if not _re.search(r"\d", new_password):
             raise ValidationError("Şifre en az bir rakam içermelidir.")
         target.hashed_password = hash_password(new_password)
-        from sqlalchemy import update as sa_update
-        from app.models.user import RefreshToken
-        await self.db.execute(
-            sa_update(RefreshToken).where(RefreshToken.user_id == target.id).values(revoked=True)
-        )
-        from app.services.oauth_service import revoke_all_grants
-        await revoke_all_grants(self.db, target.id)
+        from app.services.credentials import revoke_user_credentials
+        await revoke_user_credentials(self.db, target.id)
         await self.db.flush()
 
     async def resend_activation(self, user_id: uuid.UUID) -> tuple[User, str]:
         user = await self.get_by_id(user_id)
         if user.is_active:
             raise ValidationError("Kullanıcı zaten aktif.")
+        if user.last_login_at is not None:
+            # A deactivated account is re-enabled by an admin, not by mailing the
+            # user a link that would let them re-activate themselves.
+            raise ValidationError("Bu hesap daha önce kullanılmış; aktivasyon bağlantısı gönderilemez. Hesabı yönetici olarak etkinleştirin.")
 
         from app.core.security import generate_secure_token, activation_token_expire
         from app.models.user import PasswordResetToken
@@ -451,6 +490,7 @@ class UserService:
             user_id=user.id,
             token_hash=token_hash,
             expires_at=activation_token_expire(),
+            purpose="activation",
         )
         self.db.add(record)
         await self.db.flush()
@@ -469,12 +509,14 @@ class UserService:
         return user
 
     async def restore_user(self, user_id: uuid.UUID, requester: User) -> User:
-        """Restore a soft-deleted user back to active state."""
+        """Restore a soft-deleted user. The account comes back deactivated: whether
+        it was ever verified, or deliberately disabled before deletion, is not
+        recorded, so an admin re-enables it explicitly."""
         if requester.role != "superadmin":
             raise ForbiddenError("Kullanıcı geri yükleme yalnızca superadmin tarafından yapılabilir.")
         user = await self.get_deleted_by_id(user_id)
         user.is_deleted = False
-        user.is_active = True
+        user.is_active = False
         await self.db.flush()
         # Re-query with relationships loaded
         result = await self.db.execute(

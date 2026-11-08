@@ -386,12 +386,3 @@ async def _revoke_grants_committed(user_id: uuid.UUID, client_id: str) -> None:
             await db.commit()
     except Exception as exc:
         logging.getLogger(__name__).warning("Revoking grants after code reuse failed: %s", exc)
-
-
-async def revoke_all_grants(db: AsyncSession, user_id: uuid.UUID) -> None:
-    """Disconnect every AI app of a user — called wherever web sessions are
-    revoked for security reasons (password change/reset, deactivation,
-    deletion, email change)."""
-    await db.execute(
-        update(OAuthGrant).where(OAuthGrant.user_id == user_id).values(revoked=True)
-    )

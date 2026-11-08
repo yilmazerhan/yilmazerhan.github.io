@@ -6,7 +6,7 @@ import { useAuthStore } from '@/store/authStore'
 const BASE_URL = import.meta.env.VITE_API_BASE_URL || ''
 
 export default function ProtectedRoute() {
-  const { user, accessToken, setToken, logout } = useAuthStore()
+  const { user, accessToken, setToken, updateUser, logout } = useAuthStore()
   const [checking, setChecking] = useState(!accessToken && !!user)
 
   useEffect(() => {
@@ -27,8 +27,20 @@ export default function ProtectedRoute() {
           withCredentials: true,
           signal: controller.signal,
         })
-        .then((res) => {
+        .then(async (res) => {
           setToken(res.data.access_token)
+          // The cached profile (role, name, language) dates from the last login;
+          // refresh it so a role change by an admin shows up after a reload.
+          try {
+            const me = await axios.get(`${BASE_URL}/api/v1/auth/me`, {
+              headers: { Authorization: `Bearer ${res.data.access_token}` },
+              signal: controller.signal,
+            })
+            const { id, email, full_name, role, team_id, preferred_language, preferred_theme, is_active } = me.data
+            updateUser({ id, email, full_name, role, team_id, preferred_language, preferred_theme, is_active })
+          } catch {
+            // Non-fatal: keep the cached profile; the backend enforces roles anyway.
+          }
           setChecking(false)
         })
         .catch((_err) => {

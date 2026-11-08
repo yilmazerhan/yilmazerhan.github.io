@@ -93,14 +93,12 @@ async def update_my_profile(
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
     svc = UserService(db)
-    updated = await svc.update_user(
-        user_id=current_user.id,
-        requester=current_user,
+    return await svc.update_own_profile(
+        current_user,
         full_name=body.full_name,
         preferred_language=body.preferred_language,
         preferred_theme=body.preferred_theme,
     )
-    return updated
 
 
 @router.post("/me/change-password", response_model=MessageResponse)
@@ -195,7 +193,7 @@ async def restore_user(
     current_user: Annotated[User, Depends(require_superadmin)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
-    """Restore a soft-deleted user to active status."""
+    """Restore a soft-deleted user; the account comes back deactivated."""
     svc = UserService(db)
     return await svc.restore_user(user_id, current_user)
 

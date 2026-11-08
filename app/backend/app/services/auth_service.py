@@ -15,7 +15,7 @@ from app.core.security import (
     DUMMY_PASSWORD_HASH,
 )
 from app.core.exceptions import (
-    AuthenticationError, ForbiddenError, ConflictError, NotFoundError, ValidationError
+    AuthenticationError, ForbiddenError, ConflictError, ValidationError
 )
 from app.config import settings
 
@@ -84,6 +84,7 @@ class AuthService:
             user_id=user.id,
             token_hash=token_hash,
             expires_at=activation_token_expire(),
+            purpose="activation",
         )
         self.db.add(reset_record)
         await self.db.flush()
@@ -96,7 +97,8 @@ class AuthService:
             select(PasswordResetToken).where(
                 PasswordResetToken.token_hash == token_hash,
                 PasswordResetToken.used == False,
-            )
+                PasswordResetToken.purpose == "activation",
+            ).with_for_update()
         )
         record = result.scalar_one_or_none()
         if not record:
@@ -104,12 +106,25 @@ class AuthService:
         if record.expires_at < datetime.now(timezone.utc):
             raise ValidationError("Aktivasyon bağlantısının süresi dolmuş.")
 
-        result2 = await self.db.execute(select(User).where(User.id == record.user_id))
+        result2 = await self.db.execute(
+            select(User).where(User.id == record.user_id, User.is_deleted == False)
+        )
         user = result2.scalar_one_or_none()
         if not user:
-            raise NotFoundError("Kullanıcı")
+            raise ValidationError("Geçersiz aktivasyon bağlantısı.")
 
         user.is_active = True
+        # Burn every other outstanding activation link: a spare one must not be
+        # able to re-activate the account after an admin deactivates it.
+        await self.db.execute(
+            update(PasswordResetToken)
+            .where(
+                PasswordResetToken.user_id == user.id,
+                PasswordResetToken.purpose == "activation",
+                PasswordResetToken.used == False,
+            )
+            .values(used=True)
+        )
         record.used = True
         await self.db.flush()
         return user
@@ -190,7 +205,7 @@ class AuthService:
             select(RefreshToken).where(
                 RefreshToken.token_hash == token_hash,
                 RefreshToken.revoked == False,
-            )
+            ).with_for_update()  # two tabs refreshing at once must not fork the session
         )
         record = result.scalar_one_or_none()
         if not record:
@@ -272,6 +287,7 @@ class AuthService:
             user_id=user.id,
             token_hash=token_hash,
             expires_at=password_reset_expire(),
+            purpose="reset",
         )
         self.db.add(record)
         await self.db.flush()
@@ -287,7 +303,8 @@ class AuthService:
             select(PasswordResetToken).where(
                 PasswordResetToken.token_hash == token_hash,
                 PasswordResetToken.used == False,
-            )
+                PasswordResetToken.purpose == "reset",
+            ).with_for_update()
         )
         record = result.scalar_one_or_none()
         if not record:
@@ -295,19 +312,19 @@ class AuthService:
         if record.expires_at < datetime.now(timezone.utc):
             raise ValidationError("Şifre sıfırlama bağlantısının süresi dolmuş.")
 
-        result2 = await self.db.execute(select(User).where(User.id == record.user_id))
+        result2 = await self.db.execute(
+            select(User).where(User.id == record.user_id, User.is_deleted == False, User.is_active == True)
+        )
         user = result2.scalar_one_or_none()
         if not user:
-            raise NotFoundError("Kullanıcı")
+            # Deactivated or deleted after the link was mailed.
+            raise ValidationError("Geçersiz veya kullanılmış şifre sıfırlama bağlantısı.")
 
         user.hashed_password = hash_password(new_password)
         record.used = True
 
-        # Revoke all refresh tokens and connected AI apps for security
-        await self.db.execute(
-            update(RefreshToken).where(RefreshToken.user_id == user.id).values(revoked=True)
-        )
-        from app.services.oauth_service import revoke_all_grants
-        await revoke_all_grants(self.db, user.id)
+        # Sessions, other one-time links and AI connections all end with the old password.
+        from app.services.credentials import revoke_user_credentials
+        await revoke_user_credentials(self.db, user.id)
         await self.db.flush()
         return user
