@@ -4,7 +4,7 @@ Backup service: create pg_dump snapshots, store metadata, restore, and prune old
 import logging
 import os
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse, unquote
 from zoneinfo import ZoneInfo
 
@@ -156,8 +156,9 @@ async def update_heartbeat(db: AsyncSession) -> None:
 
 
 async def force_backup_now(db: AsyncSession) -> dict:
-    """Immediately create a scheduled backup, bypassing the time/dedup check.
-    Used from the UI to test that backup logic works independently of Celery.
+    """Immediately create a backup (recorded as "manual"), bypassing the
+    time/dedup check. Used from the UI to test that the backup pipeline works
+    independently of Celery; requires the schedule to be enabled.
     """
     schedule = await get_schedule(db)
     if schedule.get("backup_enabled", "false").lower() != "true":
@@ -438,13 +439,17 @@ async def _prune_old_backups(db: AsyncSession) -> None:
     setting = result.scalar_one_or_none()
     retention = int(setting.value) if setting and setting.value.isdigit() else 10
 
-    # Fetch all records ordered newest first
+    # Retention counts usable backups only. Failed attempts used to count too,
+    # so a pg_dump outage (one failed row per minute) could push every good
+    # backup out on the next success. Failed rows are kept separately, capped.
     all_result = await db.execute(
         select(BackupRecord).order_by(BackupRecord.created_at.desc())
     )
     all_records = list(all_result.scalars().all())
+    completed = [r for r in all_records if r.status == "completed"]
+    failed = [r for r in all_records if r.status != "completed"]
 
-    to_delete = all_records[retention:]  # everything beyond the keep count
+    to_delete = completed[retention:] + failed[_FAILED_RECORDS_KEPT:]
     for rec in to_delete:
         try:
             fp = _file_path(rec.filename)
@@ -459,6 +464,33 @@ async def _prune_old_backups(db: AsyncSession) -> None:
 
 
 # ── Schedule settings ─────────────────────────────────────────────────────────
+
+_FAILED_RECORDS_KEPT = 20
+_RETRY_AFTER_FAILURE = timedelta(minutes=15)
+
+
+async def record_scheduled_backup_failure(session_factory, error_msg: str) -> None:
+    """Record a failed scheduled run: a "failed" BackupRecord and a check-log
+    entry. Both schedulers (in-process loop and Celery) call this after their
+    transaction rolled back, so it opens its own session."""
+    ts = datetime.now(timezone.utc)
+    notes = "Zamanlanmış yedekleme başarısız oldu."
+    if error_msg:
+        notes += f" Hata: {error_msg[:400]}"
+    try:
+        async with session_factory() as db:
+            db.add(BackupRecord(
+                filename=f"failed_{ts.strftime('%Y%m%d_%H%M%S')}.sql",
+                display_name=f"backup_{ts.strftime('%Y-%m-%d %H:%M')} (scheduled)",
+                file_size=0,
+                backup_type="scheduled",
+                status="failed",
+                notes=notes,
+            ))
+            await _append_check_log(db, "error", detail=f"Hata: {error_msg[:300]}")
+            await db.commit()
+    except Exception as save_exc:
+        logger.warning("Could not record the failed scheduled backup: %s", save_exc)
 
 SCHEDULE_KEYS = {
     "backup_enabled": "false",
@@ -615,6 +647,18 @@ async def run_scheduled_backup_check(db: AsyncSession, now: datetime | None = No
     )
     if result.scalar_one_or_none() is not None:
         logger.info("Scheduled backup: already ran today at or after the configured time — skipping.")
+        return False
+
+    # After a failure, wait before trying again instead of failing every minute.
+    recent_failure = await db.execute(
+        select(BackupRecord.id)
+        .where(BackupRecord.backup_type == "scheduled")
+        .where(BackupRecord.status == "failed")
+        .where(BackupRecord.created_at >= now - _RETRY_AFTER_FAILURE)
+        .limit(1)
+    )
+    if recent_failure.scalar_one_or_none() is not None:
+        logger.info("Scheduled backup: last attempt failed less than %s ago — waiting.", _RETRY_AFTER_FAILURE)
         return False
 
     logger.info(

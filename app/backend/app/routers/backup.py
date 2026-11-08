@@ -2,7 +2,7 @@
 Backup router: manual backup, list, download, restore, delete, schedule management.
 """
 import uuid
-from typing import Any, Optional, Annotated
+from typing import Any, Annotated, Literal, Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
@@ -11,10 +11,22 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 
 class BackupScheduleUpdate(BaseModel):
-    enabled: Optional[bool] = None
+    # Field names are the stored setting keys and what the backup page sends.
+    # The previous names (enabled, retention_days) matched neither, so every
+    # save silently dropped the on/off switch, frequency, weekday and retention.
+    backup_enabled: Optional[bool] = None
+    backup_frequency: Optional[Literal["daily", "weekly"]] = None
     backup_hour: Optional[int] = Field(None, ge=0, le=23)
     backup_minute: Optional[int] = Field(None, ge=0, le=59)
-    retention_days: Optional[int] = Field(None, ge=1, le=365)
+    backup_day_of_week: Optional[int] = Field(None, ge=0, le=6)
+    backup_retention_count: Optional[int] = Field(None, ge=1, le=365)
+
+    def as_settings(self) -> dict[str, str]:
+        """Stored as text: booleans as "true"/"false" (what the scheduler reads)."""
+        out = {}
+        for key, value in self.model_dump(exclude_none=True).items():
+            out[key] = ("true" if value else "false") if isinstance(value, bool) else str(value)
+        return out
 
 from app.core.dependencies import get_current_user, require_superadmin
 from app.database import get_db
@@ -165,7 +177,7 @@ async def save_schedule(
     db: AsyncSession = Depends(get_db),
     _: Any = Depends(require_superadmin),
 ) -> dict:
-    return await backup_service.save_schedule(db, data.model_dump(exclude_none=True))
+    return await backup_service.save_schedule(db, data.as_settings())
 
 
 # ── Next scheduled run info ───────────────────────────────────────────────────

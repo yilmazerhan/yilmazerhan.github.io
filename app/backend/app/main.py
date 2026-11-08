@@ -59,8 +59,16 @@ async def _backup_scheduler_loop() -> None:
                 await db.commit()
             async with AsyncSessionLocal() as db:
                 if await _try_advisory_lock(db, _BACKUP_LOCK_KEY):
-                    await run_scheduled_backup_check(db)
-                    await db.commit()
+                    try:
+                        await run_scheduled_backup_check(db)
+                        await db.commit()
+                    except Exception as exc:
+                        await db.rollback()
+                        # Same record as the Celery path: a "failed" row and a
+                        # check-log entry, so the UI shows the failure.
+                        from app.services.backup_service import record_scheduled_backup_failure
+                        await record_scheduled_backup_failure(AsyncSessionLocal, str(exc))
+                        raise
         except Exception as exc:
             logger.warning("In-process backup scheduler: %s", exc)
         await asyncio.sleep(60)

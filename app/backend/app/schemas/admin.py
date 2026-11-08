@@ -1,7 +1,9 @@
 import uuid
 from datetime import datetime
-from typing import Optional
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from typing import Literal, Optional
+from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
+
+from app.schemas.validators import reject_explicit_nulls
 
 
 class SslCertificateResponse(BaseModel):
@@ -81,27 +83,33 @@ class DashboardStats(BaseModel):
 
 class ReportScheduleCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
-    frequency: str  # daily, weekly, monthly
-    day_of_week: Optional[int] = None
-    day_of_month: Optional[int] = None
-    hour: int = 8
+    frequency: Literal["daily", "weekly", "monthly"]
+    day_of_week: Optional[int] = Field(None, ge=0, le=6)    # 0 = Monday
+    day_of_month: Optional[int] = Field(None, ge=1, le=31)  # 29-31: last day in shorter months
+    hour: int = Field(8, ge=0, le=23)                       # Europe/Istanbul
     recipient_emails: list[EmailStr] = []
     team_id: Optional[uuid.UUID] = None
     user_id: Optional[uuid.UUID] = None
-    date_range_days: int = 7
+    date_range_days: int = Field(7, ge=1, le=366)
     is_active: bool = True
 
 class ReportScheduleUpdate(BaseModel):
-    name: Optional[str] = None
-    frequency: Optional[str] = None
-    day_of_week: Optional[int] = None
-    day_of_month: Optional[int] = None
-    hour: Optional[int] = None
-    recipient_emails: Optional[list[str]] = None
+    name: Optional[str] = Field(None, min_length=1, max_length=100)
+    frequency: Optional[Literal["daily", "weekly", "monthly"]] = None
+    day_of_week: Optional[int] = Field(None, ge=0, le=6)
+    day_of_month: Optional[int] = Field(None, ge=1, le=31)
+    hour: Optional[int] = Field(None, ge=0, le=23)
+    recipient_emails: Optional[list[EmailStr]] = None
     team_id: Optional[uuid.UUID] = None
     user_id: Optional[uuid.UUID] = None
-    date_range_days: Optional[int] = None
+    date_range_days: Optional[int] = Field(None, ge=1, le=366)
     is_active: Optional[bool] = None
+
+    @model_validator(mode="after")
+    def _required_fields_not_null(self):
+        return reject_explicit_nulls(
+            self, ("name", "frequency", "hour", "recipient_emails", "date_range_days", "is_active")
+        )
 
 class ReportScheduleResponse(BaseModel):
     id: uuid.UUID

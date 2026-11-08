@@ -769,8 +769,16 @@ async def update_report_schedule(
     if not schedule:
         raise HTTPException(status_code=404, detail="Zamanlama bulunamadı.")
 
-    for field, value in body.model_dump(exclude_unset=True).items():
+    changes = body.model_dump(exclude_unset=True)
+    for field, value in changes.items():
         setattr(schedule, field, value)
+    if changes.keys() & {"frequency", "day_of_week", "day_of_month", "hour", "is_active"}:
+        # A new time takes effect from now on; a reactivated schedule must not
+        # fire at once on a next_run_at that went stale while it was off.
+        from app.services.report_schedule_service import compute_next_run
+        schedule.next_run_at = compute_next_run(
+            schedule.frequency, schedule.day_of_week, schedule.day_of_month, schedule.hour
+        )
     await db.flush()
     await db.refresh(schedule)
     return schedule
@@ -803,14 +811,18 @@ async def run_report_schedule(
     from fastapi import HTTPException
     from datetime import datetime
 
-    result = await db.execute(select(ReportSchedule).where(ReportSchedule.id == schedule_id))
+    # Row lock: the scheduler claims due rows with SKIP LOCKED, so it cannot
+    # send the same report while this manual run holds the row.
+    result = await db.execute(
+        select(ReportSchedule).where(ReportSchedule.id == schedule_id).with_for_update()
+    )
     schedule = result.scalar_one_or_none()
     if not schedule:
         raise HTTPException(status_code=404, detail="Zamanlama bulunamadı.")
 
-    count = await generate_and_send_report(db, schedule)
     from datetime import timezone as _tz
     schedule.last_run_at = datetime.now(_tz.utc)
     schedule.next_run_at = compute_next_run(schedule.frequency, schedule.day_of_week, schedule.day_of_month, schedule.hour)
     await db.flush()
+    count = await generate_and_send_report(db, schedule)
     return {"sent": count, "message": f"{count} alıcıya rapor gönderildi."}

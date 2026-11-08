@@ -72,6 +72,12 @@ class EmailTemplatePreviewRequest(BaseModel):
     variables: dict = {}
 
 
+# Triggers the evaluator acts on. Activation and password-reset mails are sent
+# directly by the auth endpoints; task_assigned / task_status_changed are in-app
+# notifications. Workflows with those triggers were accepted but never fired.
+SUPPORTED_TRIGGERS = ("task_due_soon", "task_overdue", "worklog_reminder", "dashboard_report")
+
+
 class EmailWorkflowCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
     trigger_type: str
@@ -87,9 +93,8 @@ class EmailWorkflowCreate(BaseModel):
     @field_validator("trigger_type")
     @classmethod
     def validate_trigger(cls, v: str) -> str:
-        allowed = {"task_due_soon", "task_overdue", "task_status_changed", "worklog_reminder", "task_assigned", "account_activation", "password_reset", "dashboard_report"}
-        if v not in allowed:
-            raise ValueError(f"Geçersiz trigger tipi. İzin verilenler: {', '.join(sorted(allowed))}")
+        if v not in SUPPORTED_TRIGGERS:
+            raise ValueError(f"Geçersiz trigger tipi. İzin verilenler: {', '.join(SUPPORTED_TRIGGERS)}")
         return v
 
     @field_validator("recipient_type")

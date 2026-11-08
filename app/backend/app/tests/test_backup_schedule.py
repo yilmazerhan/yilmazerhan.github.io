@@ -256,15 +256,16 @@ class TestRunScheduledBackupCheck:
         runs for 23 hours.  After the fix only 'completed' records count.
         """
         await _enable_backup(db, hour=8)
-        now = _now_at_hour(8)
+        now = _now_at_hour(8) + timedelta(minutes=30)
 
-        # Insert a recent "failed" record to simulate a previous failure
+        # A previous failure, older than the 15-minute pause between attempts
         recent_failed = BackupRecord(
             filename="backup_failed_recent.sql",
             display_name="Failed Backup",
             file_size=0,
             backup_type="scheduled",
             status="failed",
+            created_at=now - timedelta(minutes=20),
         )
         db.add(recent_failed)
         await db.flush()
@@ -284,6 +285,24 @@ class TestRunScheduledBackupCheck:
             "A 'failed' record must not block the retry — only 'completed' records "
             "trigger the 23-hour deduplication window."
         )
+
+    async def test_recent_failure_pauses_retries(self, db: AsyncSession):
+        """Within 15 minutes of a failure the check waits instead of failing again
+        every minute (each failure writes a row and a log entry)."""
+        await _enable_backup(db, hour=8)
+        now = _now_at_hour(8) + timedelta(minutes=30)
+        db.add(BackupRecord(
+            filename="backup_failed_just_now.sql", display_name="Failed Backup", file_size=0,
+            backup_type="scheduled", status="failed", created_at=now - timedelta(minutes=5),
+        ))
+        await db.flush()
+
+        with patch("app.services.backup_service.create_backup") as create:
+            from app.services.backup_service import run_scheduled_backup_check
+            result = await run_scheduled_backup_check(db, now=now)
+
+        assert result is False
+        create.assert_not_called()
 
 
 # ─── Backup retention / prune ─────────────────────────────────────────────────

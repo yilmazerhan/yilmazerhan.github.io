@@ -39,6 +39,7 @@ async def _run_backup_check_async():
     from sqlalchemy.ext.asyncio import async_sessionmaker
     from app.services.backup_service import (
         BACKUP_LOCK_KEY,
+        record_scheduled_backup_failure,
         run_scheduled_backup_check,
         update_heartbeat,
     )
@@ -69,43 +70,11 @@ async def _run_backup_check_async():
     except Exception as exc:
         error_str = str(exc)
         logger.error("Scheduled backup check failed: %s", exc, exc_info=True)
-        # Both helpers open fresh sessions — the main transaction was rolled back.
-        await _save_failed_backup_record(SessionLocal, error_msg=error_str)
-        await _save_check_log_error(SessionLocal, error_str)
+        # Fresh session — the main transaction was rolled back.
+        await record_scheduled_backup_failure(SessionLocal, error_str)
         raise
     finally:
         await engine.dispose()
-
-
-async def _save_check_log_error(session_factory, error_msg: str) -> None:
-    """Write an 'error' entry to the backup check log in a fresh session."""
-    from app.services.backup_service import _append_check_log
-    try:
-        async with session_factory.begin() as db:
-            await _append_check_log(db, "error", detail=f"Hata: {error_msg[:300]}")
-    except Exception as save_exc:
-        logger.warning("Could not write check log error entry: %s", save_exc)
-
-
-async def _save_failed_backup_record(SessionLocal, error_msg: str = "") -> None:
-    from datetime import datetime, timezone
-    from app.models.backup_record import BackupRecord
-    ts = datetime.now(timezone.utc)
-    try:
-        async with SessionLocal.begin() as db:
-            notes = "Zamanlanmış yedekleme başarısız oldu."
-            if error_msg:
-                notes += f" Hata: {error_msg[:400]}"
-            db.add(BackupRecord(
-                filename=f"failed_{ts.strftime('%Y%m%d_%H%M%S')}.sql",
-                display_name=f"backup_{ts.strftime('%Y-%m-%d %H:%M')} (scheduled)",
-                file_size=0,
-                backup_type="scheduled",
-                status="failed",
-                notes=notes,
-            ))
-    except Exception as save_exc:
-        logger.warning("Could not save failed backup record: %s", save_exc)
 
 
 @celery_app.task(name="app.tasks.scheduled_tasks.run_inventory_email_check")

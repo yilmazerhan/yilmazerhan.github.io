@@ -144,9 +144,11 @@ export default function EmailWorkflowsPage() {
     { value: 'task_due_soon', label: t('email.trigger_task_due_soon') },
     { value: 'task_overdue', label: t('email.trigger_task_overdue') },
     { value: 'worklog_reminder', label: t('email.trigger_worklog_reminder') },
-    { value: 'account_activation', label: t('email.trigger_account_activation') },
-    { value: 'password_reset', label: t('email.trigger_password_reset') },
     { value: 'dashboard_report', label: t('email.trigger_dashboard_report') },
+    // Shown for older workflows only: these mails are sent by the sign-up and
+    // password-reset flows themselves, so a workflow with them never fires.
+    { value: 'account_activation', label: t('email.trigger_account_activation'), unsupported: true },
+    { value: 'password_reset', label: t('email.trigger_password_reset'), unsupported: true },
   ]
 
   const RECIPIENT_TYPES = [
@@ -448,7 +450,7 @@ export default function EmailWorkflowsPage() {
               <div>
                 <label className={labelCls}>{t('email.trigger_label')} *</label>
                 <select value={triggerType} onChange={(e) => setTriggerType(e.target.value)} className={inputCls}>
-                  {TRIGGER_TYPES.map((tt) => <option key={tt.value} value={tt.value}>{tt.label}</option>)}
+                  {TRIGGER_TYPES.filter((tt) => !tt.unsupported).map((tt) => <option key={tt.value} value={tt.value}>{tt.label}</option>)}
                 </select>
               </div>
 

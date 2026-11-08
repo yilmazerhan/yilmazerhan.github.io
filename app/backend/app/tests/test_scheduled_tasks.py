@@ -429,7 +429,7 @@ class TestEvaluateWorkflows:
         db.add(task)
         await db.flush()
 
-        wf = await self._setup_workflow(db, "task_due_soon", tmpl,
+        wf = await self._setup_workflow(db, "task_due_soon", tmpl, recipient_type="assignee",
                                         trigger_config={"days_before": 3})
 
         with patch("app.tasks.email_tasks._dispatch_email_inline", new_callable=AsyncMock) as mock_send:
@@ -468,7 +468,7 @@ class TestEvaluateWorkflows:
         db.add(task)
         await db.flush()
 
-        wf = await self._setup_workflow(db, "task_due_soon", tmpl,
+        wf = await self._setup_workflow(db, "task_due_soon", tmpl, recipient_type="assignee",
                                         trigger_config={"days_before": 2})
 
         with patch("app.tasks.email_tasks._dispatch_email_inline", new_callable=AsyncMock) as mock_send:
@@ -505,7 +505,7 @@ class TestEvaluateWorkflows:
         db.add(task)
         await db.flush()
 
-        wf = await self._setup_workflow(db, "task_overdue", tmpl)
+        wf = await self._setup_workflow(db, "task_overdue", tmpl, recipient_type="assignee")
 
         with patch("app.tasks.email_tasks._dispatch_email_inline", new_callable=AsyncMock) as mock_send:
             await _handle_task_overdue(db, wf, date.today())
@@ -541,7 +541,7 @@ class TestEvaluateWorkflows:
         db.add(task)
         await db.flush()
 
-        wf = await self._setup_workflow(db, "task_overdue", tmpl)
+        wf = await self._setup_workflow(db, "task_overdue", tmpl, recipient_type="assignee")
 
         with patch("app.tasks.email_tasks._dispatch_email_inline", new_callable=AsyncMock) as mock_send:
             await _handle_task_overdue(db, wf, date.today())

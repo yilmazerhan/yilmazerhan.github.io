@@ -35,6 +35,11 @@ class EmailLog(Base):
     team_task_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True), ForeignKey("team_tasks.id", ondelete="SET NULL"), nullable=True, index=True
     )
+    # The kanban task a due-soon/overdue mail was about: dedup is per task, so a
+    # user with several due tasks hears about each of them.
+    task_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="SET NULL"), nullable=True, index=True
+    )
 
     workflow: Mapped[Optional["EmailWorkflow"]] = relationship("EmailWorkflow", back_populates="logs")
     template: Mapped[Optional["EmailTemplate"]] = relationship("EmailTemplate", back_populates="logs")

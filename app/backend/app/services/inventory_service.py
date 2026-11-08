@@ -1,4 +1,5 @@
 import io
+import logging
 import uuid
 from datetime import datetime, timezone
 from typing import Optional
@@ -14,6 +15,8 @@ from app.core.security import encrypt_field, decrypt_field
 from app.core.exceptions import NotFoundError, ValidationError, ConflictError
 from app.config import settings
 from app.services.report_schedule_service import compute_next_run
+
+logger = logging.getLogger(__name__)
 
 
 # Mapping: plaintext field name → (encrypted column name, settings key attr)
@@ -514,8 +517,7 @@ class InventoryService:
     ) -> InventoryEmailSchedule:
         sch = await self.get_schedule(schedule_id)
         for field, value in data.items():
-            if value is not None:
-                setattr(sch, field, value)
+            setattr(sch, field, value)
         # Recompute next run
         sch.next_run_at = compute_next_run(
             sch.frequency, sch.day_of_week, sch.day_of_month, sch.hour
@@ -531,14 +533,18 @@ class InventoryService:
 
     async def send_now(self, schedule_id: uuid.UUID) -> int:
         """Manually trigger an inventory email schedule."""
+        # Row lock: the scheduler claims due rows with SKIP LOCKED, so it cannot
+        # send this schedule at the same moment.
+        await self.db.execute(
+            select(InventoryEmailSchedule.id).where(InventoryEmailSchedule.id == schedule_id).with_for_update()
+        )
         sch = await self.get_schedule(schedule_id)
-        sent = await _send_inventory_email(self.db, sch)
         sch.last_run_at = datetime.now(timezone.utc)
         sch.next_run_at = compute_next_run(
             sch.frequency, sch.day_of_week, sch.day_of_month, sch.hour
         )
         await self.db.flush()
-        return sent
+        return await _send_inventory_email(self.db, sch)
 
 
 # ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -895,10 +901,15 @@ async def run_due_inventory_schedules(db: AsyncSession) -> None:
         sch.next_run_at = compute_next_run(
             sch.frequency, sch.day_of_week, sch.day_of_month, sch.hour
         )
+        await db.flush()
         try:
-            await _send_inventory_email(db, sch)
-        except Exception:
-            pass
+            # Its own savepoint: a database error while building one mail used to
+            # roll back every advance in the batch after the mails had gone out,
+            # so they were sent again on the next tick.
+            async with db.begin_nested():
+                await _send_inventory_email(db, sch)
+        except Exception as exc:
+            logger.error("Inventory schedule '%s' failed: %s", sch.name, exc)
 
     if schedules:
         await db.flush()

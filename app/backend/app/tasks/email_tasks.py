@@ -2,6 +2,7 @@
 Celery tasks for email sending, Teams notifications, and scheduled workflow evaluation.
 """
 import asyncio
+import uuid
 import logging
 from datetime import date, timedelta, datetime, timezone
 from typing import Optional
@@ -391,39 +392,6 @@ async def _send_auth_email_async(to_email: str, template_slug: str, variables: d
         send_email_task.delay(to_email=to_email, subject=subject, html_body=html_body, log_id=log_id)
 
 
-@celery_app.task(bind=True, max_retries=2)
-def send_teams_message_task(
-    self,
-    webhook_id: str,
-    title: str,
-    body: str,
-    action_url: Optional[str] = None,
-):
-    try:
-        asyncio.run(_send_teams_async(webhook_id, title, body, action_url))
-    except Exception as exc:
-        raise self.retry(exc=exc)
-
-
-async def _send_teams_async(webhook_id: str, title: str, body: str, action_url: Optional[str]):
-    import uuid
-    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
-    from sqlalchemy.pool import NullPool
-    from app.services.teams_service import TeamsService
-    from app.config import settings
-    engine = create_async_engine(settings.DATABASE_URL, poolclass=NullPool)
-    Session = async_sessionmaker(engine, expire_on_commit=False)
-    try:
-        async with Session() as db:
-            svc = TeamsService(db)
-            success = await svc.send_message(uuid.UUID(webhook_id), title, body, action_url)
-            await db.commit()
-        if not success:
-            raise RuntimeError(f"Teams message failed for webhook {webhook_id} — check server logs for details")
-    finally:
-        await engine.dispose()
-
-
 _EMAIL_HEARTBEAT_KEY = "email_celery_heartbeat"
 
 
@@ -439,9 +407,41 @@ async def _write_email_heartbeat(db) -> None:
         db.add(AppSetting(key=_EMAIL_HEARTBEAT_KEY, value=ts))
 
 
+EMAIL_JOBS_LOCK_KEY = 943_100_002  # shared with the in-process loop in main.py
+
+from app.schemas.email import SUPPORTED_TRIGGERS  # noqa: E402
+
+
+async def _with_email_lock(job, *args, **kwargs):
+    """Run an email job only if no other runner holds the email-jobs lock.
+
+    The in-process loop takes this lock for its whole batch; Celery Beat, the
+    "evaluate now" and "test run" buttons run the same jobs and must not
+    overlap with it, or both pass the dedup check before either commits.
+    Returns False when skipped."""
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import create_async_engine
+    from sqlalchemy.pool import NullPool
+    from app.config import settings
+    engine = create_async_engine(settings.DATABASE_URL, poolclass=NullPool)
+    try:
+        async with engine.connect() as conn:
+            got = await conn.execute(text("SELECT pg_try_advisory_lock(:k)"), {"k": EMAIL_JOBS_LOCK_KEY})
+            if not got.scalar():
+                logger.info("Email jobs: another runner holds the lock — skipping %s.", job.__name__)
+                return False
+            try:
+                await job(*args, **kwargs)
+                return True
+            finally:
+                await conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": EMAIL_JOBS_LOCK_KEY})
+    finally:
+        await engine.dispose()
+
+
 @celery_app.task
 def evaluate_scheduled_workflows():
-    asyncio.run(_evaluate_workflows_async())
+    asyncio.run(_with_email_lock(_evaluate_workflows_async))
 
 
 def _workflow_tz(wf):
@@ -454,16 +454,27 @@ def _workflow_tz(wf):
         return ZoneInfo("Europe/Istanbul")
 
 
-async def _evaluate_workflows_async():
-    from zoneinfo import ZoneInfo
+def _local_day_start_utc(day: date, tz) -> datetime:
+    """Midnight of `day` in `tz`, as an aware UTC datetime (the dedup window)."""
+    return datetime.combine(day, datetime.min.time(), tzinfo=tz).astimezone(timezone.utc)
+
+
+async def _evaluate_workflows_async(workflow_id=None, force: bool = False):
+    """Evaluate active email workflows.
+
+    workflow_id: evaluate only this workflow (the "test run" button) — inactive
+    ones included. force: ignore the send-hour/weekday gate. Dedup still
+    applies, so a test run never repeats what was already sent today.
+    Callers outside the in-process loop go through _with_email_lock.
+    """
     from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
     from sqlalchemy.pool import NullPool
     from sqlalchemy import select
     from app.models.email_workflow import EmailWorkflow
+    from app.services.email_service import EmailService
     from app.config import settings
     engine = create_async_engine(settings.DATABASE_URL, poolclass=NullPool)
     Session = async_sessionmaker(engine, expire_on_commit=False)
-    _ISTANBUL = ZoneInfo("Europe/Istanbul")
 
     try:
         async with Session() as hb_db:
@@ -474,274 +485,276 @@ async def _evaluate_workflows_async():
 
     try:
         async with Session() as db:
-            result = await db.execute(
-                select(EmailWorkflow).where(EmailWorkflow.is_active == True)
-            )
-            workflows = result.scalars().all()
+            if not await EmailService(db).get_smtp_config():
+                # Without SMTP every candidate would become a "failed" log row on
+                # every tick; nothing can be delivered, so do not try.
+                logger.warning("Workflow evaluation skipped — SMTP not configured.")
+                return
 
+            q = select(EmailWorkflow)
+            q = q.where(EmailWorkflow.id == workflow_id) if workflow_id else q.where(EmailWorkflow.is_active == True)
+            workflows = (await db.execute(q)).scalars().all()
             now = datetime.now(timezone.utc)
-            now_istanbul = now.astimezone(_ISTANBUL)
-            today_istanbul = now_istanbul.date()
 
             for wf in workflows:
+                if wf.trigger_type not in SUPPORTED_TRIGGERS:
+                    continue  # never fires; leave last_run_at alone so it does not look healthy
                 try:
+                    tz = _workflow_tz(wf)
+                    now_local = now.astimezone(tz)
+                    today_local = now_local.date()
+                    day_start = _local_day_start_utc(today_local, tz)
+                    cfg = wf.trigger_config or {}
+
                     if wf.trigger_type == "task_due_soon":
-                        days_before = (wf.trigger_config or {}).get("days_before", 3)
-                        target_date = today_istanbul + timedelta(days=days_before)
-                        await _handle_task_due_soon(db, wf, target_date)
+                        target_date = today_local + timedelta(days=cfg.get("days_before", 3))
+                        await _handle_task_due_soon(db, wf, target_date, day_start, durable=True)
 
                     elif wf.trigger_type == "task_overdue":
-                        await _handle_task_overdue(db, wf, today_istanbul)
+                        await _handle_task_overdue(db, wf, today_local, day_start, durable=True)
 
-                    elif wf.trigger_type in ("worklog_reminder", "dashboard_report"):
-                        wf_tz = _workflow_tz(wf)
-                        now_local = now.astimezone(wf_tz)
-                        today_local = now_local.date()
-                        hour = (wf.trigger_config or {}).get(
-                            "send_hour", 17 if wf.trigger_type == "worklog_reminder" else 8
-                        )
-
-                        if now_local.hour == hour:
+                    else:  # worklog_reminder / dashboard_report: once a day at send_hour
+                        hour = cfg.get("send_hour", 17 if wf.trigger_type == "worklog_reminder" else 8)
+                        if force or now_local.hour == hour:
+                            send_days = cfg.get("send_days")
                             if wf.trigger_type == "worklog_reminder":
-                                send_days = (wf.trigger_config or {}).get("send_days")
-                                # send_days absent/null/empty → all days; otherwise check current weekday
-                                if not send_days or today_local.weekday() in send_days:
-                                    await _handle_worklog_reminder(db, wf, today_local)
+                                # send_days absent/null/empty → all days
+                                if force or not send_days or today_local.weekday() in send_days:
+                                    await _handle_worklog_reminder(db, wf, today_local, day_start, durable=True)
                             else:
-                                frequency = (wf.trigger_config or {}).get("frequency", "daily")
-                                day_of_week = (wf.trigger_config or {}).get("day_of_week", 0)
-                                send_days = (wf.trigger_config or {}).get("send_days")
-                                if frequency == "weekly":
-                                    should_run = today_local.weekday() == day_of_week
+                                if cfg.get("frequency", "daily") == "weekly":
+                                    should_run = today_local.weekday() == cfg.get("day_of_week", 0)
                                 else:
-                                    # send_days absent/null/empty → all days; otherwise check weekday
                                     should_run = not send_days or today_local.weekday() in send_days
-                                if should_run:
-                                    await _handle_dashboard_report(db, wf, today_local)
+                                if force or should_run:
+                                    await _handle_dashboard_report(db, wf, today_local, day_start, durable=True)
 
                     wf.last_run_at = now
+                    await db.commit()
                 except Exception as exc:
+                    await db.rollback()  # a failed statement must not poison the next workflow
                     logger.error(
                         "Workflow %s (%s) raised an error and was skipped: %s",
                         wf.id, wf.trigger_type, exc, exc_info=True,
                     )
-
-            await db.commit()
     finally:
         await engine.dispose()
 
 
-async def _handle_task_due_soon(db, workflow, target_date: date):
-    from sqlalchemy import select
-    from sqlalchemy.orm import selectinload
-    from app.models.kanban import Task
-    from app.services.email_service import EmailService
-
-    svc = EmailService(db)
-    result = await db.execute(
-        select(Task)
-        .options(selectinload(Task.assignee))
-        .where(
-            Task.due_date == target_date,
-            Task.is_archived == False,
-            Task.assignee_id.isnot(None),
-        )
+async def _send_logged(db, svc, *, to_email, subject, html, workflow, recipient_id=None, task_id=None,
+                       durable: bool = False) -> None:
+    """Create the "pending" log row, then send. durable=True (the scheduler)
+    COMMITS the row before talking to SMTP, so a crash or a failing later
+    workflow after the send cannot roll the record back and cause a second
+    copy on the next tick. Direct callers that own the transaction pass False."""
+    log = await svc.create_log_entry(
+        to_email=to_email,
+        subject=subject,
+        workflow_id=workflow.id,
+        template_id=workflow.template_id,
+        recipient_id=recipient_id,
+        task_id=task_id,
     )
-    tasks = result.scalars().all()
-
-    for task in tasks:
-        if not task.assignee:
-            continue
-        priority_filter = (workflow.condition_config or {}).get("priority", [])
-        if priority_filter and task.priority not in priority_filter:
-            continue
-
-        import uuid
-        recipient_id = task.assignee_id
-        if await svc.already_sent_today(workflow.id, recipient_id):
-            continue
-
-        template = await svc.get_template(workflow.template_id)
-        subject, html = svc.render_template(template, {
-            "task_title": task.title,
-            "due_date": str(task.due_date),
-            "assignee_name": task.assignee.full_name,
-            "priority": task.priority,
-        })
-
-        log = await svc.create_log_entry(
-            to_email=task.assignee.email,
-            subject=subject,
-            workflow_id=workflow.id,
-            template_id=workflow.template_id,
-            recipient_id=recipient_id,
-        )
+    if durable:
+        await db.commit()
+    else:
         await db.flush()
-
-        await _dispatch_email_inline(db, task.assignee.email, subject, html, str(log.id))
-
-        if workflow.send_teams and workflow.teams_webhook_id:
-            send_teams_message_task.delay(
-                webhook_id=str(workflow.teams_webhook_id),
-                title=f"Görev Yaklaşan Bitiş: {task.title}",
-                body=f"Görev {str(task.due_date)} tarihinde bitiyor.\nAtanan: {task.assignee.full_name}",
-            )
+    await _dispatch_email_inline(db, to_email, subject, html, str(log.id))
+    if durable:
+        await db.commit()
 
 
-async def _handle_task_overdue(db, workflow, today: date):
+async def _send_teams_inline(db, webhook_id, title: str, body: str) -> None:
+    """Teams notifications in-process, like the e-mails: no Celery worker needed."""
+    from app.services.teams_service import TeamsService
+    try:
+        await TeamsService(db).send_message(webhook_id, title, body)
+    except Exception as exc:
+        logger.warning("Teams notification failed: %s", exc)
+
+
+async def _task_recipients(db, workflow, task) -> list[tuple]:
+    """(user_id or None, email, name) for a task notification, per the workflow's
+    recipient_type. External addresses (specific_emails) have no user id."""
+    from sqlalchemy import select
+    from app.models.user import User
+    from app.models.user_team import user_teams
+
+    def active(q):
+        return q.where(User.is_active == True, User.is_deleted == False)
+
+    rtype = workflow.recipient_type
+    users: list = []
+    if rtype == "assignee":
+        users = [task.assignee] if task.assignee else []
+    elif rtype == "creator":
+        users = [task.creator] if task.creator else []
+    elif rtype == "team_manager":
+        # Managers of any team the assignee (or, unassigned, the creator) is in.
+        subject_id = task.assignee_id or task.created_by
+        teams = select(user_teams.c.team_id).where(user_teams.c.user_id == subject_id)
+        members = select(user_teams.c.user_id).where(user_teams.c.team_id.in_(teams))
+        users = (await db.execute(active(select(User).where(User.role == "team_manager", User.id.in_(members))))).scalars().all()
+    elif rtype == "all_managers":
+        users = (await db.execute(active(select(User).where(User.role == "team_manager")))).scalars().all()
+    elif rtype == "all_users":
+        users = (await db.execute(active(select(User)))).scalars().all()
+    elif rtype == "specific_users" and workflow.recipient_users:
+        ids = [uuid.UUID(str(u)) for u in workflow.recipient_users]
+        users = (await db.execute(active(select(User).where(User.id.in_(ids))))).scalars().all()
+    elif rtype == "specific_emails" and workflow.recipient_users:
+        return [(None, e, e) for e in workflow.recipient_users if isinstance(e, str) and "@" in e]
+    return [(u.id, u.email, u.full_name) for u in users if u.is_active and not u.is_deleted]
+
+
+def _open_tasks_query():
+    """Tasks that can still be due or overdue: not archived, not in a done
+    column, not on an archived board."""
     from sqlalchemy import select
     from sqlalchemy.orm import selectinload
-    from app.models.kanban import Task, KanbanColumn
-    from app.services.email_service import EmailService
-
-    svc = EmailService(db)
-    # Only non-terminal columns
-    result = await db.execute(
+    from app.models.kanban import KanbanBoard, KanbanColumn, Task
+    return (
         select(Task)
         .join(KanbanColumn, Task.column_id == KanbanColumn.id)
-        .options(selectinload(Task.assignee))
+        .outerjoin(KanbanBoard, KanbanColumn.board_id == KanbanBoard.id)
+        .options(selectinload(Task.assignee), selectinload(Task.creator))
         .where(
-            Task.due_date < today,
             Task.is_archived == False,
             KanbanColumn.is_terminal == False,
-            Task.assignee_id.isnot(None),
+            (KanbanBoard.id.is_(None)) | (KanbanBoard.is_archived == False),
         )
     )
-    tasks = result.scalars().all()
 
+
+def _default_day_start(workflow) -> datetime:
+    tz = _workflow_tz(workflow)
+    return _local_day_start_utc(datetime.now(timezone.utc).astimezone(tz).date(), tz)
+
+
+async def _notify_tasks(db, workflow, tasks, day_start, *, teams_title, teams_body, durable=False) -> None:
+    from app.services.email_service import EmailService
+    svc = EmailService(db)
+    day_start = day_start or _default_day_start(workflow)
+    template = await svc.get_template(workflow.template_id)
     for task in tasks:
-        if not task.assignee:
-            continue
-        if await svc.already_sent_today(workflow.id, task.assignee_id):
-            continue
-
-        template = await svc.get_template(workflow.template_id)
-        subject, html = svc.render_template(template, {
-            "task_title": task.title,
-            "due_date": str(task.due_date),
-            "assignee_name": task.assignee.full_name,
-        })
-
-        log = await svc.create_log_entry(
-            to_email=task.assignee.email,
-            subject=subject,
-            workflow_id=workflow.id,
-            template_id=workflow.template_id,
-            recipient_id=task.assignee_id,
-        )
-        await db.flush()
-
-        await _dispatch_email_inline(db, task.assignee.email, subject, html, str(log.id))
-
-        if workflow.send_teams and workflow.teams_webhook_id:
-            send_teams_message_task.delay(
-                webhook_id=str(workflow.teams_webhook_id),
-                title=f"Gecikmiş Görev: {task.title}",
-                body=f"Görev {str(task.due_date)} tarihinde bitimeliydi.\nAtanan: {task.assignee.full_name}",
-            )
+        sent_any = False
+        for user_id, email, name in await _task_recipients(db, workflow, task):
+            # One mail per task and recipient per day (a user with three tasks
+            # due gets three, not one about whichever task came first).
+            if await svc.already_sent_today(workflow.id, user_id, since=day_start, task_id=task.id,
+                                            to_email=None if user_id else email):
+                continue
+            subject, html = svc.render_template(template, {
+                "task_title": task.title,
+                "due_date": str(task.due_date),
+                "assignee_name": task.assignee.full_name if task.assignee else "",
+                "recipient_name": name,
+                "priority": task.priority,
+            })
+            await _send_logged(db, svc, to_email=email, subject=subject, html=html,
+                               workflow=workflow, recipient_id=user_id, task_id=task.id, durable=durable)
+            sent_any = True
+        if sent_any and workflow.send_teams and workflow.teams_webhook_id:
+            await _send_teams_inline(db, workflow.teams_webhook_id, teams_title(task), teams_body(task))
 
 
-async def _handle_worklog_reminder(db, workflow, today: date):
-    from sqlalchemy import select, func
+async def _handle_task_due_soon(db, workflow, target_date: date, day_start: Optional[datetime] = None, durable: bool = False):
+    from app.models.kanban import Task
+    tasks = (await db.execute(_open_tasks_query().where(Task.due_date == target_date))).scalars().all()
+    priority_filter = (workflow.condition_config or {}).get("priority", [])
+    if priority_filter:
+        tasks = [t for t in tasks if t.priority in priority_filter]
+    await _notify_tasks(
+        db, workflow, tasks, day_start,
+        teams_title=lambda t: f"Görev Yaklaşan Bitiş: {t.title}",
+        teams_body=lambda t: f"Görev {t.due_date} tarihinde bitiyor.\nAtanan: {t.assignee.full_name if t.assignee else '-'}",
+        durable=durable,
+    )
+
+
+async def _handle_task_overdue(db, workflow, today: date, day_start: Optional[datetime] = None, durable: bool = False):
+    from app.models.kanban import Task
+    tasks = (await db.execute(_open_tasks_query().where(Task.due_date < today))).scalars().all()
+    await _notify_tasks(
+        db, workflow, tasks, day_start,
+        teams_title=lambda t: f"Gecikmiş Görev: {t.title}",
+        teams_body=lambda t: f"Görev {t.due_date} tarihinde bitmeliydi.\nAtanan: {t.assignee.full_name if t.assignee else '-'}",
+        durable=durable,
+    )
+
+
+async def _handle_worklog_reminder(db, workflow, today: date, day_start: Optional[datetime] = None, durable: bool = False):
+    from sqlalchemy import select
     from app.models.user import User
     from app.models.worklog import WorkLog
     from app.services.email_service import EmailService
-    import uuid as _uuid
 
     svc = EmailService(db)
-    active_users = await db.execute(
+    day_start = day_start or _default_day_start(workflow)
+    users = (await db.execute(
         select(User).where(User.is_active == True, User.is_deleted == False)
-    )
-    users = active_users.scalars().all()
-
+    )).scalars().all()
     if workflow.recipient_type == "specific_users" and workflow.recipient_users:
-        allowed = {_uuid.UUID(str(uid)) for uid in workflow.recipient_users}
+        allowed = {uuid.UUID(str(uid)) for uid in workflow.recipient_users}
         users = [u for u in users if u.id in allowed]
 
-    logged_today = await db.execute(
-        select(WorkLog.user_id).where(WorkLog.log_date == today).distinct()
-    )
-    logged_ids = {row[0] for row in logged_today.all()}
-
+    logged_ids = {
+        row[0] for row in (await db.execute(
+            select(WorkLog.user_id).where(WorkLog.log_date == today).distinct()
+        )).all()
+    }
+    template = await svc.get_template(workflow.template_id)
     for user in users:
         if user.id in logged_ids:
             continue
-        if await svc.already_sent_today(workflow.id, user.id):
+        if await svc.already_sent_today(workflow.id, user.id, since=day_start):
             continue
-
-        template = await svc.get_template(workflow.template_id)
-        subject, html = svc.render_template(template, {
-            "user_name": user.full_name,
-            "date": str(today),
-        })
-
-        log = await svc.create_log_entry(
-            to_email=user.email,
-            subject=subject,
-            workflow_id=workflow.id,
-            template_id=workflow.template_id,
-            recipient_id=user.id,
-        )
-        await db.flush()
-
-        await _dispatch_email_inline(db, user.email, subject, html, str(log.id))
-
+        subject, html = svc.render_template(template, {"user_name": user.full_name, "date": str(today)})
+        await _send_logged(db, svc, to_email=user.email, subject=subject, html=html,
+                           workflow=workflow, recipient_id=user.id, durable=durable)
         if workflow.send_teams and workflow.teams_webhook_id:
-            send_teams_message_task.delay(
-                webhook_id=str(workflow.teams_webhook_id),
-                title="İş Günlüğü Hatırlatması",
-                body=f"{user.full_name}, bugün ({str(today)}) henüz iş günlüğü girmedi.",
+            await _send_teams_inline(
+                db, workflow.teams_webhook_id, "İş Günlüğü Hatırlatması",
+                f"{user.full_name}, bugün ({today}) henüz iş günlüğü girmedi.",
             )
 
 
-async def _handle_dashboard_report(db, workflow, today: date):
+async def _handle_dashboard_report(db, workflow, today: date, day_start: Optional[datetime] = None, durable: bool = False):
     from sqlalchemy import select, func as sqlfunc
     from app.models.user import User
     from app.models.kanban import Task, KanbanColumn
     from app.models.worklog import WorkLog
     from app.models.email_log import EmailLog
     from app.services.email_service import EmailService
-    from datetime import datetime, timezone, timedelta
 
     svc = EmailService(db)
+    day_start = day_start or _default_day_start(workflow)
 
-    # Build recipient email list based on recipient_type
-    import uuid as _uuid
-    recipient_emails = []
+    recipient_emails: list[str] = []
     if workflow.recipient_type == "specific_emails" and workflow.recipient_users:
         recipient_emails = [e for e in workflow.recipient_users if isinstance(e, str) and "@" in e]
-    elif workflow.recipient_type == "specific_users" and workflow.recipient_users:
-        allowed = {_uuid.UUID(str(uid)) for uid in workflow.recipient_users}
-        from app.models.user import User as _User
-        all_result = await db.execute(
-            select(_User).where(_User.is_active == True, _User.is_deleted == False)
-        )
-        recipient_emails = [u.email for u in all_result.scalars().all() if u.id in allowed]
-    elif workflow.recipient_type == "all_users":
-        from app.models.user import User as _User
-        all_result = await db.execute(
-            select(_User).where(_User.is_active == True, _User.is_deleted == False)
-        )
-        recipient_emails = [u.email for u in all_result.scalars().all()]
-
+    elif workflow.recipient_type in ("specific_users", "all_users"):
+        users = (await db.execute(
+            select(User).where(User.is_active == True, User.is_deleted == False)
+        )).scalars().all()
+        if workflow.recipient_type == "specific_users" and workflow.recipient_users:
+            allowed = {uuid.UUID(str(uid)) for uid in workflow.recipient_users}
+            users = [u for u in users if u.id in allowed]
+        elif workflow.recipient_type == "specific_users":
+            users = []
+        recipient_emails = [u.email for u in users]
     if not recipient_emails:
         return
 
-    # Collect dashboard stats
-    now_utc = datetime.now(timezone.utc)
-    week_ago = now_utc - timedelta(days=7)
-    today_start = datetime.combine(today, datetime.min.time()).replace(tzinfo=timezone.utc)
-
-    # Deduplicate: check email_logs for any entry sent today via this workflow
-    already_sent = (await db.execute(
-        select(sqlfunc.count(EmailLog.id)).where(
-            EmailLog.workflow_id == workflow.id,
-            EmailLog.created_at >= today_start,
-        )
-    )).scalar_one()
-    if already_sent > 0:
+    # Once per local day. The window starts at local midnight (converted to UTC);
+    # it used to be the local date's midnight labelled as UTC, which for zones
+    # east of UTC with an early send_hour was in the future (resending every
+    # tick) and for zones west of UTC reached into yesterday (skipping days).
+    # Failed rows do not count, so a failed day is retried like other triggers.
+    if await svc.already_sent_today(workflow.id, since=day_start):
         return
 
+    week_ago = datetime.now(timezone.utc) - timedelta(days=7)
     total_users = (await db.execute(select(sqlfunc.count()).where(User.is_deleted == False))).scalar_one()
     active_users = (await db.execute(select(sqlfunc.count()).where(User.is_active == True, User.is_deleted == False))).scalar_one()
     total_tasks = (await db.execute(select(sqlfunc.count(Task.id)))).scalar_one()
@@ -755,10 +768,13 @@ async def _handle_dashboard_report(db, workflow, today: date):
         select(sqlfunc.count(WorkLog.id)).where(WorkLog.log_date >= week_ago.date())
     )).scalar_one()
     emails_sent = (await db.execute(
-        select(sqlfunc.count(EmailLog.id)).where(EmailLog.status == "sent", EmailLog.sent_at >= today_start)
+        select(sqlfunc.count(EmailLog.id)).where(EmailLog.status == "sent", EmailLog.sent_at >= day_start)
     )).scalar_one()
 
-    template = await svc.get_template_by_slug("dashboard_report")
+    # The workflow's chosen template; the built-in one only if none is set.
+    template = await svc.get_template(workflow.template_id) if workflow.template_id else None
+    if template is None:
+        template = await svc.get_template_by_slug("dashboard_report")
     if not template:
         return
 
@@ -772,17 +788,9 @@ async def _handle_dashboard_report(db, workflow, today: date):
         "worklogs_this_week": worklogs_week,
         "emails_sent_today": emails_sent,
     }
-
     for email in recipient_emails:
         subject, html = svc.render_template(template, variables)
-        log = await svc.create_log_entry(
-            to_email=email,
-            subject=subject,
-            workflow_id=workflow.id,
-            template_id=workflow.template_id,
-        )
-        await db.flush()
-        await _dispatch_email_inline(db, email, subject, html, str(log.id))
+        await _send_logged(db, svc, to_email=email, subject=subject, html=html, workflow=workflow, durable=durable)
 
 
 @celery_app.task
@@ -808,7 +816,8 @@ async def _refresh_jira_async():
 
 @celery_app.task(name="app.tasks.email_tasks.send_worklog_reminders")
 def send_worklog_reminders():
-    asyncio.run(_send_worklog_reminders_async())
+    # Beat fires at 17:00:00, the same moment as an in-process tick may run it.
+    asyncio.run(_with_email_lock(_send_worklog_reminders_async))
 
 
 _WORKLOG_REMINDER_HOUR = 17  # 17:00 Europe/Istanbul, Mon–Fri
@@ -925,6 +934,9 @@ async def _send_worklog_reminders_async():
 
 
 _TEAM_TASK_REMINDER_HOUR = 9  # 09:00 Europe/Istanbul
+# Ticks until noon may still send today's reminders (per-day dedup keeps it to
+# one), so a restart or a long previous tick around 09:00 does not skip a day.
+_TEAM_TASK_REMINDER_LAST_HOUR = 11
 
 
 async def _send_team_task_reminders_async():
@@ -932,10 +944,10 @@ async def _send_team_task_reminders_async():
 
     For each team task where status != 'done' and today <= deadline and
     today >= deadline - reminder_days_before, sends one email per assignee.
-    Gated to 09:00 Europe/Istanbul; safe to call every 15 min due to
+    Runs 09:00–11:59 Europe/Istanbul; safe to call every 15 min due to
     per-task/per-user EmailLog dedup.
     """
-    from datetime import datetime, timezone
+    from datetime import datetime
     from zoneinfo import ZoneInfo
     from sqlalchemy import select, func
     from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
@@ -947,7 +959,7 @@ async def _send_team_task_reminders_async():
     from app.config import settings
 
     now_ist = datetime.now(ZoneInfo("Europe/Istanbul"))
-    if now_ist.hour != _TEAM_TASK_REMINDER_HOUR:
+    if not (_TEAM_TASK_REMINDER_HOUR <= now_ist.hour <= _TEAM_TASK_REMINDER_LAST_HOUR):
         return
 
     today = now_ist.date()
@@ -982,9 +994,11 @@ async def _send_team_task_reminders_async():
                     # Skip assignees who already marked this task done for themselves
                     if assignee.completed_at is not None:
                         continue
+                    if not assignee.user.is_active or assignee.user.is_deleted:
+                        continue
 
-                    # Dedup: check if already sent today for this task+user
-                    today_start = datetime.combine(today, datetime.min.time()).replace(tzinfo=timezone.utc)
+                    # Dedup: check if already sent today (Istanbul day) for this task+user
+                    today_start = _local_day_start_utc(today, now_ist.tzinfo)
                     sent_count = (await db.execute(
                         select(func.count()).where(
                             EmailLog.team_task_id == task.id,

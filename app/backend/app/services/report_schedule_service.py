@@ -1,3 +1,5 @@
+import calendar
+import logging
 from datetime import datetime, date, timedelta, timezone
 from typing import Optional
 from zoneinfo import ZoneInfo
@@ -6,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 _ISTANBUL = ZoneInfo("Europe/Istanbul")
+logger = logging.getLogger(__name__)
 
 
 def _at_istanbul_hour(d: date, h: int) -> datetime:
@@ -41,21 +44,17 @@ def compute_next_run(
 
     elif frequency == "monthly":
         dom = day_of_month if day_of_month is not None else 1
-        try:
-            candidate = _at_istanbul_hour(date(today.year, today.month, dom), hour)
-            if candidate > now:
-                return candidate
-        except ValueError:
-            pass
-        # Next month
-        if today.month == 12:
-            next_month_date = date(today.year + 1, 1, 1)
-        else:
-            next_month_date = date(today.year, today.month + 1, 1)
-        try:
-            return _at_istanbul_hour(date(next_month_date.year, next_month_date.month, dom), hour)
-        except ValueError:
-            return _at_istanbul_hour(date(next_month_date.year, next_month_date.month, 1), hour)
+
+        def in_month(year: int, month: int) -> datetime:
+            # Day 29-31 in a shorter month means its last day (31 → Feb 28,
+            # Nov 30), not the 1st of the month after or a skipped month.
+            return _at_istanbul_hour(date(year, month, min(dom, calendar.monthrange(year, month)[1])), hour)
+
+        candidate = in_month(today.year, today.month)
+        if candidate > now:
+            return candidate
+        year, month = (today.year + 1, 1) if today.month == 12 else (today.year, today.month + 1)
+        return in_month(year, month)
 
     return None
 
@@ -115,12 +114,9 @@ async def generate_and_send_report(db: AsyncSession, schedule) -> int:
         ])
     csv_content = output.getvalue()
 
-    # Try to send via SMTP (if configured)
-    from app.models.email_config import SmtpConfig
-    smtp_result = await db.execute(
-        select(SmtpConfig).where(SmtpConfig.is_active == True).limit(1)
-    )
-    smtp = smtp_result.scalar_one_or_none()
+    # The same SMTP configuration every other sender uses (newest active one).
+    from app.services.email_service import EmailService
+    smtp = await EmailService(db).get_smtp_config()
 
     if not smtp or not schedule.recipient_emails:
         return 0
@@ -182,10 +178,10 @@ async def generate_and_send_report(db: AsyncSession, schedule) -> int:
             try:
                 await asyncio.to_thread(_send_one, recipient)
                 sent += 1
-            except Exception:
-                pass
-    except Exception:
-        pass
+            except Exception as exc:
+                logger.warning("Report '%s' to %s failed: %s", schedule.name, recipient, exc)
+    except Exception as exc:
+        logger.warning("Report '%s' could not be prepared for sending: %s", schedule.name, exc)
 
     return sent
 
@@ -215,13 +211,26 @@ async def run_due_report_schedules(db: AsyncSession) -> None:
         # Advance the schedule first so a delivery failure does not cause a
         # tight resend loop on the next tick.
         sch.last_run_at = now
-        sch.next_run_at = compute_next_run(
-            sch.frequency, sch.day_of_week, sch.day_of_month, sch.hour
-        )
         try:
-            await generate_and_send_report(db, sch)
-        except Exception:
-            pass
+            sch.next_run_at = compute_next_run(
+                sch.frequency, sch.day_of_week, sch.day_of_month, sch.hour
+            )
+        except Exception as exc:
+            # A stored value the computation rejects (e.g. hour 24 from before the
+            # API validated it) parks this schedule instead of aborting the batch:
+            # an exception here used to roll back every advance in the batch while
+            # the reports before it had already been mailed — resent every tick.
+            logger.error("Report schedule '%s' has an invalid timing and was paused: %s", sch.name, exc)
+            sch.next_run_at = None
+            continue
+        await db.flush()
+        try:
+            # Its own savepoint: a database error while building one report must
+            # not undo the advances of the others.
+            async with db.begin_nested():
+                await generate_and_send_report(db, sch)
+        except Exception as exc:
+            logger.error("Report schedule '%s' failed: %s", sch.name, exc)
 
     if schedules:
         await db.flush()

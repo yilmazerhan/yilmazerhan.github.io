@@ -215,16 +215,19 @@ async def test_run_workflow(
     _: Annotated[User, Depends(require_superadmin)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
-    """Trigger scheduled workflow evaluation directly (no Celery required).
+    """Run this one workflow now, ignoring its send hour (no Celery required).
+    Dedup still applies, so it never repeats what was already sent today.
 
     Uses a sync wrapper so Starlette runs it in a thread pool, which lets
     asyncio.run() create its own event loop — the same pattern Celery tasks use.
     """
     import asyncio
-    from app.tasks.email_tasks import _evaluate_workflows_async
+    from app.tasks.email_tasks import _evaluate_workflows_async, _with_email_lock
+
+    await EmailService(db).get_workflow(workflow_id)  # 404 for an unknown id
 
     def _run():
-        asyncio.run(_evaluate_workflows_async())
+        asyncio.run(_with_email_lock(_evaluate_workflows_async, workflow_id=workflow_id, force=True))
 
     background_tasks.add_task(_run)
     return {"message": "İş akışı değerlendirme başlatıldı."}
@@ -247,10 +250,10 @@ async def evaluate_workflows_now(
     _: Annotated[User, Depends(require_superadmin)],
 ):
     import asyncio
-    from app.tasks.email_tasks import _evaluate_workflows_async
+    from app.tasks.email_tasks import _evaluate_workflows_async, _with_email_lock
 
     def _run():
-        asyncio.run(_evaluate_workflows_async())
+        asyncio.run(_with_email_lock(_evaluate_workflows_async))
 
     background_tasks.add_task(_run)
     return {"message": "E-posta workflow değerlendirmesi başlatıldı."}

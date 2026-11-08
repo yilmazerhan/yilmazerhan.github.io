@@ -300,7 +300,9 @@ async def update_schedule(
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
     svc = InventoryService(db)
-    data = body.model_dump(exclude_none=True)
+    # exclude_unset, not exclude_none: an explicit null clears an optional
+    # field (Teams webhook, day); required fields reject null in the schema.
+    data = body.model_dump(exclude_unset=True)
     return await svc.update_schedule(schedule_id, data)
 
 

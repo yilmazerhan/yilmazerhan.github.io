@@ -5,7 +5,7 @@ from typing import Optional
 import httpx
 from urllib.parse import urlparse
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.models.jira_config import JiraConfig
 from app.models.kanban import Task
@@ -53,6 +53,11 @@ class JiraService:
     ) -> JiraConfig:
         _validate_jira_url(base_url)
         encrypted_token = encrypt_field(api_token, settings.JIRA_ENCRYPTION_KEY)
+        # One active configuration, as for SMTP: every status refresh uses "the"
+        # active config, which was arbitrary when several were active.
+        await self.db.execute(
+            update(JiraConfig).where(JiraConfig.is_active == True).values(is_active=False)
+        )
         cfg = JiraConfig(
             name=name,
             base_url=base_url.rstrip("/"),
@@ -88,6 +93,12 @@ class JiraService:
         if project_key is not None:
             cfg.project_key = project_key
         if is_active is not None:
+            if is_active and not cfg.is_active:
+                await self.db.execute(
+                    update(JiraConfig)
+                    .where(JiraConfig.is_active == True, JiraConfig.id != config_id)
+                    .values(is_active=False)
+                )
             cfg.is_active = is_active
         await self.db.flush()
         return cfg
@@ -120,7 +131,7 @@ class JiraService:
 
     async def _get_active_config(self) -> Optional[JiraConfig]:
         result = await self.db.execute(
-            select(JiraConfig).where(JiraConfig.is_active == True).limit(1)
+            select(JiraConfig).where(JiraConfig.is_active == True).order_by(JiraConfig.updated_at.desc()).limit(1)
         )
         return result.scalar_one_or_none()
 

@@ -4,6 +4,8 @@ from datetime import datetime
 from typing import Literal, Optional
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 
+from app.schemas.validators import reject_explicit_nulls
+
 
 VALID_ITEM_TYPES = ["server", "database", "email_account", "cloud_account", "generic"]
 VALID_FREQUENCIES = ["daily", "weekly", "monthly"]
@@ -253,6 +255,10 @@ class InventoryScheduleUpdate(BaseModel):
     recipient_emails: Optional[list[EmailStr]] = None
     is_active: Optional[bool] = None
     teams_webhook_id: Optional[uuid.UUID] = None
+
+    @model_validator(mode="after")
+    def _required_fields_not_null(self):
+        return reject_explicit_nulls(self, ("name", "frequency", "hour", "recipient_emails", "is_active"))
 
 
 class InventoryScheduleResponse(BaseModel):

@@ -342,6 +342,7 @@ class EmailService:
         template_id: Optional[uuid.UUID] = None,
         recipient_id: Optional[uuid.UUID] = None,
         team_task_id: Optional[uuid.UUID] = None,
+        task_id: Optional[uuid.UUID] = None,
     ) -> EmailLog:
         log = EmailLog(
             workflow_id=workflow_id,
@@ -351,6 +352,7 @@ class EmailService:
             subject=subject,
             status="pending",
             team_task_id=team_task_id,
+            task_id=task_id,
         )
         self.db.add(log)
         await self.db.flush()
@@ -366,21 +368,36 @@ class EmailService:
         return list(result.scalars().all())
 
     async def already_sent_today(
-        self, workflow_id: uuid.UUID, recipient_id: uuid.UUID
+        self,
+        workflow_id: uuid.UUID,
+        recipient_id: Optional[uuid.UUID] = None,
+        since: Optional[datetime] = None,
+        task_id: Optional[uuid.UUID] = None,
+        to_email: Optional[str] = None,
     ) -> bool:
-        from datetime import date
-        today_start = datetime.combine(date.today(), datetime.min.time()).replace(tzinfo=timezone.utc)
-        # Check for both "sent" and "pending" to prevent duplicate dispatch when
-        # the worker hasn't processed the queued task yet.  "failed" is excluded
-        # so the next evaluation cycle can retry a failed delivery.
-        result = await self.db.execute(
-            select(func.count()).where(
-                EmailLog.workflow_id == workflow_id,
-                EmailLog.recipient_id == recipient_id,
-                EmailLog.status.in_(["sent", "pending"]),
-                EmailLog.created_at >= today_start,
-            )
-        )
+        """Whether this workflow already mailed this recipient (by user id, or by
+        address for external recipients) since `since` — about this task, when
+        one is given. `since` defaults to UTC midnight; workflows pass the start
+        of their own local day.
+
+        "pending" counts as sent: its row is committed before the SMTP call, so a
+        crash mid-send must not lead to a second copy. "failed" does not count,
+        so the next run retries."""
+        if since is None:
+            from datetime import date
+            since = datetime.combine(date.today(), datetime.min.time()).replace(tzinfo=timezone.utc)
+        conditions = [
+            EmailLog.workflow_id == workflow_id,
+            EmailLog.status.in_(["sent", "pending"]),
+            EmailLog.created_at >= since,
+        ]
+        if recipient_id is not None:
+            conditions.append(EmailLog.recipient_id == recipient_id)
+        if to_email is not None:
+            conditions.append(EmailLog.to_email == to_email)
+        if task_id is not None:
+            conditions.append(EmailLog.task_id == task_id)
+        result = await self.db.execute(select(func.count()).where(*conditions))
         return result.scalar_one() > 0
 
     # ─── Rendering ────────────────────────────────────────────────────────────

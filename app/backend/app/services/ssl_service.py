@@ -3,6 +3,7 @@ SSL certificate management service.
 Supports PEM upload and JKS → PEM conversion.
 Writes active certificate to disk and reloads nginx.
 """
+import os
 import uuid
 import hashlib
 from datetime import datetime, timezone
@@ -11,10 +12,10 @@ from pathlib import Path
 from cryptography import x509
 from cryptography.hazmat.backends import default_backend
 from cryptography.hazmat.primitives.serialization import (
-    Encoding, PrivateFormat, NoEncryption, pkcs12, load_der_private_key
+    Encoding, PrivateFormat, PublicFormat, NoEncryption, pkcs12, load_der_private_key, load_pem_private_key
 )
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.models.ssl_certificate import SslCertificate
 from app.core.security import encrypt_field, decrypt_field
@@ -52,6 +53,9 @@ class SslService:
         uploaded_by: uuid.UUID,
     ) -> SslCertificate:
         expires_at = self._parse_cert_expiry(cert_pem_bytes)
+        if expires_at <= datetime.now(timezone.utc):
+            raise ValidationError("Sertifikanın süresi dolmuş.")
+        self._check_key_matches(cert_pem_bytes, key_pem_bytes)
         key_encrypted = encrypt_field(key_pem_bytes.decode(), settings.SSL_ENCRYPTION_KEY)
         cert = SslCertificate(
             name=name,
@@ -75,12 +79,16 @@ class SslService:
         return await self.upload_pem(name, cert_pem, key_pem, uploaded_by)
 
     async def activate_certificate(self, cert_id: uuid.UUID) -> SslCertificate:
-        # Deactivate all
-        all_certs = await self.list_certificates()
-        for c in all_certs:
-            c.is_active = False
-
         cert = await self.get_certificate(cert_id)
+        # One SQL UPDATE, not per-object flags: the ORM skips rows whose flag it
+        # already holds as False, so two concurrent activations could each leave
+        # the other's certificate active. The UPDATE takes row locks (serialising
+        # concurrent activations) and a partial unique index allows one active row.
+        await self.db.execute(
+            update(SslCertificate)
+            .where(SslCertificate.id != cert_id, SslCertificate.is_active == True)
+            .values(is_active=False)
+        )
         cert.is_active = True
         await self.db.flush()
 
@@ -94,7 +102,10 @@ class SslService:
         wiring existed (or any redeploy) reaches nginx without re-clicking
         activate. Returns True if an active certificate was written."""
         result = await self.db.execute(
-            select(SslCertificate).where(SslCertificate.is_active.is_(True))
+            select(SslCertificate)
+            .where(SslCertificate.is_active.is_(True))
+            .order_by(SslCertificate.created_at.desc())
+            .limit(1)
         )
         cert = result.scalar_one_or_none()
         if not cert:
@@ -103,17 +114,36 @@ class SslService:
         return True
 
     def _write_cert_files(self, cert: SslCertificate) -> None:
-        # Write to the shared ssl_certs volume; the nginx-side watcher reloads.
-        # Unlink first so the non-root backend user can replace files that were
-        # created by root (ssl_init / a previous activation) in the shared volume.
+        # Write to the shared ssl_certs volume; the nginx-side watcher reloads
+        # when current.crt changes. Each file is written to a temporary name and
+        # renamed into place (atomic, and works on files another user created in
+        # the shared directory). The key goes first and the certificate last, so
+        # by the time the watcher sees the new certificate its key is in place.
         key_pem = decrypt_field(cert.key_pem_encrypted, settings.SSL_ENCRYPTION_KEY)
         SSL_CERT_PATH.parent.mkdir(parents=True, exist_ok=True)
-        SSL_CERT_PATH.unlink(missing_ok=True)
-        SSL_KEY_PATH.unlink(missing_ok=True)
-        SSL_CERT_PATH.write_bytes(cert.cert_pem)
-        SSL_KEY_PATH.write_text(key_pem)
-        SSL_CERT_PATH.chmod(0o644)
-        SSL_KEY_PATH.chmod(0o600)
+        self._replace_file(SSL_KEY_PATH, key_pem.encode(), 0o600)
+        self._replace_file(SSL_CERT_PATH, cert.cert_pem, 0o644)
+
+    @staticmethod
+    def _replace_file(path: Path, data: bytes, mode: int) -> None:
+        tmp = path.with_name(f".{path.name}.tmp")
+        tmp.unlink(missing_ok=True)
+        tmp.write_bytes(data)
+        tmp.chmod(mode)
+        os.replace(tmp, path)
+
+    @staticmethod
+    def _check_key_matches(cert_pem: bytes, key_pem: bytes) -> None:
+        """nginx refuses a key that does not belong to the certificate; the old
+        certificate then stays in use while the app shows the new one active."""
+        try:
+            key = load_pem_private_key(key_pem, password=None, backend=default_backend())
+        except Exception:
+            raise ValidationError("Özel anahtar okunamadı (PEM, şifresiz olmalı).")
+        cert = x509.load_pem_x509_certificate(cert_pem, default_backend())
+        fmt = (Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
+        if key.public_key().public_bytes(*fmt) != cert.public_key().public_bytes(*fmt):
+            raise ValidationError("Özel anahtar bu sertifikaya ait değil.")
 
     async def delete_certificate(self, cert_id: uuid.UUID) -> None:
         cert = await self.get_certificate(cert_id)
