@@ -234,11 +234,13 @@ export default function TaskModal({ task, defaultColumnId, columns, onClose, onT
     await deleteComment.mutateAsync(commentId)
   }
 
-  const canEdit = !isEdit ||
-    user?.role === 'superadmin' ||
-    user?.role === 'team_manager' ||
-    task?.created_by === user?.id ||
-    task?.assignee_id === user?.id
+  // The backend says whether this user may edit the task (a team manager only for
+  // their own teams' tasks); fall back to the local rule for older responses.
+  const canEdit = !isEdit || (task?.can_edit ??
+    (user?.role === 'superadmin' ||
+      user?.role === 'team_manager' ||
+      task?.created_by === user?.id ||
+      task?.assignee_id === user?.id))
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()

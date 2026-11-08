@@ -106,6 +106,27 @@ class PatchService:
             raise NotFoundError("Müşteri yaması")
         return patch
 
+    async def annotate_can_edit(self, patches: list[CustomerPatch], requester: User) -> list[CustomerPatch]:
+        """Set a transient can_edit for the requester (the _check_permission rule),
+        with one query for a team manager's teammates."""
+        teammates: set[uuid.UUID] = set()
+        if requester.role == "team_manager":
+            rows = await self.db.execute(
+                select(user_teams.c.user_id).where(
+                    user_teams.c.team_id.in_(
+                        select(user_teams.c.team_id).where(user_teams.c.user_id == requester.id)
+                    )
+                )
+            )
+            teammates = set(rows.scalars().all())
+        for patch in patches:
+            patch.can_edit = (
+                requester.role == "superadmin"
+                or patch.created_by == requester.id
+                or (requester.role == "team_manager" and patch.created_by in teammates)
+            )
+        return patches
+
     async def _check_permission(self, patch: CustomerPatch, requester: User) -> None:
         if requester.role == "superadmin":
             return

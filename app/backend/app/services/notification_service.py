@@ -43,13 +43,15 @@ class NotificationService:
         )
         return result.scalar_one()
 
-    async def mark_read(self, notification_id: uuid.UUID, user_id: uuid.UUID) -> None:
-        await self.db.execute(
+    async def mark_read(self, notification_id: uuid.UUID, user_id: uuid.UUID) -> bool:
+        """False when the notification does not exist or belongs to someone else."""
+        result = await self.db.execute(
             sa_update(Notification)
             .where(Notification.id == notification_id, Notification.user_id == user_id)
             .values(is_read=True)
         )
         await self.db.flush()
+        return result.rowcount > 0
 
     async def mark_all_read(self, user_id: uuid.UUID) -> None:
         await self.db.execute(

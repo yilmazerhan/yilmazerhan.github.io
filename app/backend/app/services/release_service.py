@@ -50,8 +50,11 @@ class ReleaseService:
 
     # ─── Phases ────────────────────────────────────────────────────────────
 
-    async def get_phase(self, phase_id: uuid.UUID) -> ReleasePhase:
-        result = await self.db.execute(select(ReleasePhase).where(ReleasePhase.id == phase_id))
+    async def get_phase(self, phase_id: uuid.UUID, release_id: uuid.UUID) -> ReleasePhase:
+        # Scoped to the release in the URL: /releases/A/phases/<B's phase> is a 404.
+        result = await self.db.execute(
+            select(ReleasePhase).where(ReleasePhase.id == phase_id, ReleasePhase.release_id == release_id)
+        )
         phase = result.scalar_one_or_none()
         if not phase:
             raise NotFoundError("Aşama")
@@ -64,8 +67,8 @@ class ReleaseService:
         await self.db.flush()
         return phase
 
-    async def update_phase(self, phase_id: uuid.UUID, **kwargs) -> ReleasePhase:
-        phase = await self.get_phase(phase_id)
+    async def update_phase(self, phase_id: uuid.UUID, release_id: uuid.UUID, **kwargs) -> ReleasePhase:
+        phase = await self.get_phase(phase_id, release_id)
         for k, v in kwargs.items():
             setattr(phase, k, v)
         if phase.end_date < phase.start_date:
@@ -74,16 +77,18 @@ class ReleaseService:
         await self.db.flush()
         return phase
 
-    async def delete_phase(self, phase_id: uuid.UUID) -> None:
-        phase = await self.get_phase(phase_id)
+    async def delete_phase(self, phase_id: uuid.UUID, release_id: uuid.UUID) -> None:
+        phase = await self.get_phase(phase_id, release_id)
         await self.db.delete(phase)
         await self.db.flush()
 
     # ─── Milestones ────────────────────────────────────────────────────────
 
-    async def get_milestone(self, milestone_id: uuid.UUID) -> ReleaseMilestone:
+    async def get_milestone(self, milestone_id: uuid.UUID, release_id: uuid.UUID) -> ReleaseMilestone:
         result = await self.db.execute(
-            select(ReleaseMilestone).where(ReleaseMilestone.id == milestone_id)
+            select(ReleaseMilestone).where(
+                ReleaseMilestone.id == milestone_id, ReleaseMilestone.release_id == release_id
+            )
         )
         ms = result.scalar_one_or_none()
         if not ms:
@@ -97,14 +102,14 @@ class ReleaseService:
         await self.db.flush()
         return ms
 
-    async def update_milestone(self, milestone_id: uuid.UUID, **kwargs) -> ReleaseMilestone:
-        ms = await self.get_milestone(milestone_id)
+    async def update_milestone(self, milestone_id: uuid.UUID, release_id: uuid.UUID, **kwargs) -> ReleaseMilestone:
+        ms = await self.get_milestone(milestone_id, release_id)
         for k, v in kwargs.items():
             setattr(ms, k, v)
         await self.db.flush()
         return ms
 
-    async def delete_milestone(self, milestone_id: uuid.UUID) -> None:
-        ms = await self.get_milestone(milestone_id)
+    async def delete_milestone(self, milestone_id: uuid.UUID, release_id: uuid.UUID) -> None:
+        ms = await self.get_milestone(milestone_id, release_id)
         await self.db.delete(ms)
         await self.db.flush()

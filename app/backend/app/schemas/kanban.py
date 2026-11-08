@@ -202,6 +202,8 @@ class TaskResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
     labels: list[LabelResponse] = Field(default_factory=list)
+    # Whether the requesting user may change this task (set on list/get responses).
+    can_edit: Optional[bool] = None
     model_config = {"from_attributes": True}
 
 

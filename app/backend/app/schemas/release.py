@@ -3,6 +3,8 @@ from datetime import date, datetime
 from typing import Optional
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from app.schemas.validators import reject_explicit_nulls
+
 
 _VALID_STATUSES = ("completed", "on_track", "at_risk", "high_risk", "not_started")
 _VALID_MILESTONE_TYPES = ("internal_control", "internal_acceptance", "general_available")
@@ -50,6 +52,10 @@ class PhaseUpdate(BaseModel):
             raise ValueError(f"Durum şunlardan biri olmalıdır: {', '.join(_VALID_STATUSES)}")
         return v
 
+    @model_validator(mode="after")
+    def _required_fields_not_null(self):
+        return reject_explicit_nulls(self, ("name", "start_date", "end_date", "status", "display_order"))
+
 
 class PhaseResponse(BaseModel):
     id: uuid.UUID
@@ -88,6 +94,10 @@ class MilestoneUpdate(BaseModel):
             raise ValueError(f"Tür şunlardan biri olmalıdır: {', '.join(_VALID_MILESTONE_TYPES)}")
         return v
 
+    @model_validator(mode="after")
+    def _required_fields_not_null(self):
+        return reject_explicit_nulls(self, ("type", "date"))
+
 
 class MilestoneResponse(BaseModel):
     id: uuid.UUID
@@ -114,6 +124,10 @@ class ReleaseUpdate(BaseModel):
     name: Optional[str] = Field(None, min_length=1, max_length=255)
     description: Optional[str] = None
     display_order: Optional[int] = Field(None, ge=0)
+
+    @model_validator(mode="after")
+    def _required_fields_not_null(self):
+        return reject_explicit_nulls(self, ("name", "display_order"))
 
 
 class ReleaseResponse(BaseModel):

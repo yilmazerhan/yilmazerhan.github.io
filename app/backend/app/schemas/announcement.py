@@ -1,7 +1,12 @@
 import uuid
 from datetime import datetime
 from typing import Optional
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+from app.schemas.validators import reject_explicit_nulls
+
+_TYPES = {"info", "warning", "error", "success"}
+_TARGET_TYPES = {"all", "specific_teams", "specific_users"}
 
 
 class AnnouncementCreate(BaseModel):
@@ -19,18 +24,22 @@ class AnnouncementCreate(BaseModel):
     @field_validator("type")
     @classmethod
     def validate_type(cls, v: str) -> str:
-        allowed = {"info", "warning", "error", "success"}
-        if v not in allowed:
-            raise ValueError(f"Geçersiz tür. İzin verilenler: {', '.join(sorted(allowed))}")
+        if v not in _TYPES:
+            raise ValueError(f"Geçersiz tür. İzin verilenler: {', '.join(sorted(_TYPES))}")
         return v
 
     @field_validator("target_type")
     @classmethod
     def validate_target_type(cls, v: str) -> str:
-        allowed = {"all", "specific_teams", "specific_users"}
-        if v not in allowed:
-            raise ValueError(f"Geçersiz hedef tipi.")
+        if v not in _TARGET_TYPES:
+            raise ValueError("Geçersiz hedef tipi.")
         return v
+
+    @model_validator(mode="after")
+    def _ends_after_start(self):
+        if self.ends_at is not None and self.ends_at <= self.starts_at:
+            raise ValueError("Bitiş zamanı başlangıçtan sonra olmalıdır.")
+        return self
 
 
 class AnnouncementUpdate(BaseModel):
@@ -42,8 +51,28 @@ class AnnouncementUpdate(BaseModel):
     target_type: Optional[str] = None
     target_ids: Optional[list[uuid.UUID]] = None
     starts_at: Optional[datetime] = None
-    ends_at: Optional[datetime] = None
+    ends_at: Optional[datetime] = None  # explicit null removes the end date
     is_active: Optional[bool] = None
+
+    @field_validator("type")
+    @classmethod
+    def validate_type(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None and v not in _TYPES:
+            raise ValueError(f"Geçersiz tür. İzin verilenler: {', '.join(sorted(_TYPES))}")
+        return v
+
+    @field_validator("target_type")
+    @classmethod
+    def validate_target_type(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None and v not in _TARGET_TYPES:
+            raise ValueError("Geçersiz hedef tipi.")
+        return v
+
+    @model_validator(mode="after")
+    def _required_fields_not_null(self):
+        return reject_explicit_nulls(
+            self, ("title", "message", "type", "target_type", "starts_at", "is_active")
+        )
 
 
 class AnnouncementResponse(BaseModel):

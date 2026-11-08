@@ -114,7 +114,7 @@ class TeamTaskService:
             select(TeamTaskAssignee).where(
                 TeamTaskAssignee.team_task_id == task_id,
                 TeamTaskAssignee.user_id == user_id,
-            )
+            ).with_for_update()  # a double click must not toggle twice from the same read
         )
         record = result.scalar_one_or_none()
         if not record:

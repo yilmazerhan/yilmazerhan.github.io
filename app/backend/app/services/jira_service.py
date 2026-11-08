@@ -149,6 +149,9 @@ class JiraService:
             raise ValidationError("Bu görevin Jira ticket numarası yok.")
 
         status = await self.fetch_ticket_status(task.jira_ticket)
+        if status is None:
+            # Same as the bulk refresh: a failed fetch keeps the last known status.
+            raise ValidationError("Jira durumu alınamadı; Jira bağlantısını kontrol edin.")
         task.jira_status = status
         task.jira_status_updated_at = datetime.now(timezone.utc)
         await self.db.flush()

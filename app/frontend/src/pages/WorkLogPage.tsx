@@ -145,10 +145,13 @@ function CalendarView({ logs, locale }: { logs: WorkLog[]; locale: Locale }) {
   )
 }
 
+// Mirrors the backend: the owner may correct an entry for 3 days after entering
+// it (counted from created_at, not log_date); managers per team on the server.
+const OWNER_EDIT_WINDOW_MS = 3 * 86400000
+
 function canEditLog(log: WorkLog, userId: string, role: string): boolean {
   if (role === 'superadmin' || role === 'team_manager') return true
-  const ageDays = Math.floor((Date.now() - new Date(log.log_date).getTime()) / 86400000)
-  return log.user_id === userId && ageDays <= 3
+  return log.user_id === userId && Date.now() - new Date(log.created_at).getTime() <= OWNER_EDIT_WINDOW_MS
 }
 
 export default function WorkLogPage() {

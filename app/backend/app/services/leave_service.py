@@ -11,16 +11,34 @@ from app.models.leave_request import LeaveRequest
 from app.models.user import User
 from app.models.user_team import user_teams
 
-MANAGER_STATUSES = {"approved", "rejected", "cancelled"}
-USER_STATUSES = {"cancelled"}
+# The whole lifecycle in one place. "cancelled" is terminal.
+TRANSITIONS: dict[str, set[str]] = {
+    "pending": {"approved", "rejected", "cancelled"},
+    "approved": {"cancelled"},
+    "rejected": {"cancelled"},
+    "cancelled": set(),
+}
+STATUSES = set(TRANSITIONS)
 
 
 class LeaveService:
     def __init__(self, db: AsyncSession):
         self.db = db
 
-    def _is_manager_or_admin(self, user: User) -> bool:
-        return user.role in ("superadmin", "team_manager")
+    async def _manages(self, requester: User, user_id: uuid.UUID) -> bool:
+        """Superadmin, or a team manager sharing a team with the leave's owner."""
+        if requester.role == "superadmin":
+            return True
+        if requester.role != "team_manager":
+            return False
+        my_team_ids = select(user_teams.c.team_id).where(user_teams.c.user_id == requester.id)
+        shared = await self.db.execute(
+            select(user_teams.c.team_id).where(
+                user_teams.c.user_id == user_id,
+                user_teams.c.team_id.in_(my_team_ids),
+            ).limit(1)
+        )
+        return shared.scalar_one_or_none() is not None
 
     async def create_leave(
         self,
@@ -95,7 +113,7 @@ class LeaveService:
         leave = result.scalar_one_or_none()
         if not leave:
             raise HTTPException(status_code=404, detail="İzin talebi bulunamadı.")
-        if not self._is_manager_or_admin(requester) and leave.user_id != requester.id:
+        if leave.user_id != requester.id and not await self._manages(requester, leave.user_id):
             raise HTTPException(status_code=403, detail="Bu izin talebine erişim yetkiniz yok.")
         return leave
 
@@ -109,59 +127,49 @@ class LeaveService:
         result = await self.db.execute(
             select(LeaveRequest)
             .where(LeaveRequest.id == leave_id)
-            .options(selectinload(LeaveRequest.user), selectinload(LeaveRequest.reviewer))
+            .with_for_update()  # an owner's cancel and a manager's review must not interleave
         )
         leave = result.scalar_one_or_none()
         if not leave:
             raise HTTPException(status_code=404, detail="İzin talebi bulunamadı.")
 
-        if self._is_manager_or_admin(requester):
-            # team_manager: verify the leave owner is in one of their teams
-            if requester.role == "team_manager":
-                my_team_ids = select(user_teams.c.team_id).where(user_teams.c.user_id == requester.id)
-                shared = await self.db.execute(
-                    select(user_teams.c.team_id).where(
-                        user_teams.c.user_id == leave.user_id,
-                        user_teams.c.team_id.in_(my_team_ids),
-                    ).limit(1)
+        is_reviewer = await self._manages(requester, leave.user_id)
+        if not is_reviewer and leave.user_id != requester.id:
+            raise HTTPException(status_code=403, detail="Bu izin talebini güncelleme yetkiniz yok.")
+
+        if status is not None:
+            if status not in STATUSES:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Geçersiz durum. Kabul edilenler: {', '.join(sorted(STATUSES))}",
                 )
-                if not shared.scalar_one_or_none():
-                    raise HTTPException(status_code=403, detail="Bu izin talebini güncelleme yetkiniz yok.")
-            # Managers / admins: can approve, reject, or cancel any leave
-            if status is not None:
-                if status not in MANAGER_STATUSES:
-                    raise HTTPException(
-                        status_code=422,
-                        detail=f"Geçersiz durum. Kabul edilenler: {', '.join(sorted(MANAGER_STATUSES))}"
-                    )
-                if leave.status == status:
-                    raise HTTPException(status_code=422, detail=f"İzin talebi zaten '{status}' durumunda.")
-                # Once approved/rejected, only cancellation is allowed (can't re-approve a rejected leave)
-                if leave.status in ("approved", "rejected") and status not in ("cancelled",):
-                    raise HTTPException(
-                        status_code=422, detail="Onaylanmış/reddedilmiş izin yalnızca iptal edilebilir."
-                    )
-                leave.status = status
-                leave.reviewed_by = requester.id
-                leave.reviewed_at = datetime.now(timezone.utc)
-            if review_note is not None:
-                leave.review_note = review_note
-        else:
-            # Regular users: can only cancel their own pending leave
-            if leave.user_id != requester.id:
-                raise HTTPException(status_code=403, detail="Bu izin talebini güncelleme yetkiniz yok.")
-            if status is not None:
-                if status not in USER_STATUSES:
-                    raise HTTPException(
-                        status_code=403,
-                        detail="Kullanıcılar yalnızca kendi izinlerini iptal edebilir."
-                    )
+            if leave.status == status:
+                raise HTTPException(status_code=422, detail=f"İzin talebi zaten '{status}' durumunda.")
+            if status not in TRANSITIONS[leave.status]:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"'{leave.status}' durumundaki izin talebi '{status}' durumuna geçirilemez.",
+                )
+            if not is_reviewer:
+                # The owner may only withdraw a request nobody has reviewed yet.
+                if status != "cancelled":
+                    raise HTTPException(status_code=403, detail="Kullanıcılar yalnızca kendi izinlerini iptal edebilir.")
                 if leave.status != "pending":
                     raise HTTPException(
                         status_code=422,
-                        detail="Yalnızca beklemedeki (pending) izin talepleri iptal edilebilir."
+                        detail="Yalnızca beklemedeki (pending) izin talepleri iptal edilebilir.",
                     )
-                leave.status = "cancelled"
+            leave.status = status
+            if is_reviewer:
+                leave.reviewed_by = requester.id
+                leave.reviewed_at = datetime.now(timezone.utc)
+
+        if review_note is not None:
+            if not is_reviewer:
+                raise HTTPException(status_code=403, detail="Değerlendirme notunu yalnızca yönetici yazabilir.")
+            leave.review_note = review_note
+            leave.reviewed_by = requester.id
+            leave.reviewed_at = datetime.now(timezone.utc)
 
         await self.db.flush()
 

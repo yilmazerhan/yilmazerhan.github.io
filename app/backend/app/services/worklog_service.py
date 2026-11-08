@@ -1,5 +1,5 @@
 import uuid
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Optional
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,6 +11,14 @@ from app.models.user import User
 from app.core.exceptions import (
     NotFoundError, ForbiddenError, ValidationError
 )
+
+
+OWNER_EDIT_WINDOW = timedelta(days=3)
+
+
+def _within_edit_window(log: WorkLog) -> bool:
+    created = log.created_at or datetime.now(timezone.utc)
+    return datetime.now(timezone.utc) - created <= OWNER_EDIT_WINDOW
 
 
 class WorkLogService:
@@ -37,10 +45,13 @@ class WorkLogService:
     async def _can_edit_log(self, requester: User, log: WorkLog) -> bool:
         if requester.role == "superadmin":
             return True
-        if requester.role == "team_manager":
-            return await self._manager_shares_team_with_log_owner(requester, log)
-        age_days = (date.today() - log.log_date).days
-        return requester.id == log.user_id and age_days <= 3
+        if requester.role == "team_manager" and await self._manager_shares_team_with_log_owner(requester, log):
+            return True
+        # The owner may correct an entry for a while after entering it. Anchored to
+        # when it was entered, not to log_date: a backdated entry would otherwise
+        # be locked the moment it is created, and moving log_date could not reopen
+        # or extend the window.
+        return requester.id == log.user_id and _within_edit_window(log)
 
     # ─── Work Types ──────────────────────────────────────────────────────────
     async def list_work_types(self, active_only: bool = True) -> list[WorkType]:
@@ -221,9 +232,8 @@ class WorkLogService:
         log = await self._get_log_with_user(log_id)
 
         if not await self._can_edit_log(requester, log):
-            age = (date.today() - log.log_date).days
-            if age > 3:
-                raise ForbiddenError("3 günden eski kayıtları yalnızca ekip yöneticisi veya superadmin düzenleyebilir.")
+            if requester.id == log.user_id and not _within_edit_window(log):
+                raise ForbiddenError("Girildikten 3 günden sonra kayıtları yalnızca ekip yöneticisi veya superadmin düzenleyebilir.")
             raise ForbiddenError("Bu kaydı düzenleme yetkiniz yok.")
 
         if work_type_id is not None:

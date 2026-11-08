@@ -8,6 +8,7 @@ from app.models.user import User
 from app.schemas.notification import NotificationResponse, NotificationListResponse
 from app.services.notification_service import NotificationService
 from app.core.dependencies import get_current_user
+from app.core.exceptions import NotFoundError
 
 router = APIRouter(prefix="/notifications", tags=["notifications"])
 
@@ -19,8 +20,8 @@ async def list_notifications(
 ):
     svc = NotificationService(db)
     items = await svc.list_for_user(current_user.id)
-    unread = sum(1 for n in items if not n.is_read)
-    return {"items": items, "unread_count": unread}
+    # Counted over all notifications, not just the latest page shown.
+    return {"items": items, "unread_count": await svc.unread_count(current_user.id)}
 
 
 @router.patch("/{notification_id}/read")
@@ -30,7 +31,8 @@ async def mark_read(
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
     svc = NotificationService(db)
-    await svc.mark_read(notification_id, current_user.id)
+    if not await svc.mark_read(notification_id, current_user.id):
+        raise NotFoundError("Bildirim")
     return {"ok": True}
 
 

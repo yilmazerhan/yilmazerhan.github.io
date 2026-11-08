@@ -301,7 +301,7 @@ CURATED: list[tuple[str, str, str, str]] = [
     ("move_task", "PATCH", "/kanban/tasks/{task_id}/move",
      "Move a task to another column (i.e. change its status). sort_order is the position "
      "within the target column, 0 = top."),
-    ("delete_task", "DELETE", "/kanban/tasks/{task_id}", "Permanently delete a kanban task."),
+    ("delete_task", "DELETE", "/kanban/tasks/{task_id}", "Archive a kanban task (it disappears from the board; restore it with update_task is_archived=false)."),
     ("list_task_comments", "GET", "/kanban/tasks/{task_id}/comments", "List the comments on a kanban task."),
     ("add_task_comment", "POST", "/kanban/tasks/{task_id}/comments", "Add a comment to a kanban task."),
     # Leave

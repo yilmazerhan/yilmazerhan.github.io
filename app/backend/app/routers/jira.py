@@ -85,9 +85,11 @@ async def test_connection(
 @router.post("/tasks/{task_id}/refresh-jira", response_model=MessageResponse)
 async def refresh_task_jira(
     task_id: uuid.UUID,
-    _: Annotated[User, Depends(get_current_user)],
+    current_user: Annotated[User, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
+    from app.services.kanban_service import KanbanService
+    await KanbanService(db).get_task(task_id, current_user)  # only tasks the user can see
     svc = JiraService(db)
     await svc.refresh_task_jira_status(task_id)
     return {"message": "Jira durumu güncellendi."}

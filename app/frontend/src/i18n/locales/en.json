@@ -152,7 +152,7 @@
     "description_placeholder": "What did you do today?",
     "save": "Save",
     "cancel": "Cancel",
-    "old_record_warning": "Records older than 3 days can only be edited by a manager.",
+    "old_record_warning": "Records can only be edited by a manager once 3 days have passed since they were entered.",
     "no_records": "No records found in this date range.",
     "record_count": "{{count}} records · Total {{total}} hours",
     "hours_unit": "hours",
@@ -526,7 +526,8 @@
     "lang_optional": "optional",
     "tr_required": "Turkish title and message are required.",
     "en_placeholder_title": "English title (shown to users with English interface)",
-    "en_placeholder_message": "English message (shown to users with English interface)"
+    "en_placeholder_message": "English message (shown to users with English interface)",
+    "expired": "Expired"
   },
   "email": {
     "templates_title": "Email Templates",

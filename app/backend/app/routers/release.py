@@ -77,7 +77,7 @@ async def update_phase(
     _: Annotated[User, Depends(require_superadmin)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
-    return await ReleaseService(db).update_phase(phase_id, **body.model_dump(exclude_unset=True))
+    return await ReleaseService(db).update_phase(phase_id, release_id, **body.model_dump(exclude_unset=True))
 
 
 @router.delete("/{release_id}/phases/{phase_id}", response_model=MessageResponse)
@@ -87,7 +87,7 @@ async def delete_phase(
     _: Annotated[User, Depends(require_superadmin)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
-    await ReleaseService(db).delete_phase(phase_id)
+    await ReleaseService(db).delete_phase(phase_id, release_id)
     return {"message": "Aşama silindi."}
 
 
@@ -111,7 +111,7 @@ async def update_milestone(
     _: Annotated[User, Depends(require_superadmin)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
-    return await ReleaseService(db).update_milestone(milestone_id, **body.model_dump(exclude_unset=True))
+    return await ReleaseService(db).update_milestone(milestone_id, release_id, **body.model_dump(exclude_unset=True))
 
 
 @router.delete("/{release_id}/milestones/{milestone_id}", response_model=MessageResponse)
@@ -121,5 +121,5 @@ async def delete_milestone(
     _: Annotated[User, Depends(require_superadmin)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
-    await ReleaseService(db).delete_milestone(milestone_id)
+    await ReleaseService(db).delete_milestone(milestone_id, release_id)
     return {"message": "Kilometre taşı silindi."}

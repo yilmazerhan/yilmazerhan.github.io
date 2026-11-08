@@ -166,6 +166,7 @@ export default function AnnouncementsPage() {
             const starts = new Date(ann.starts_at)
             const ends = ann.ends_at ? new Date(ann.ends_at) : null
             const live = ann.is_active && starts <= now && (!ends || ends > now)
+            const expired = !!ends && ends <= now
             return (
               <div key={ann.id} className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl p-4">
                 <div className="flex items-start justify-between gap-4">
@@ -179,7 +180,7 @@ export default function AnnouncementsPage() {
                         {t(`announcements.type_${ann.type}`)}
                       </span>
                       <span className={`text-xs px-1.5 py-0.5 rounded font-medium ${live ? 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-300' : 'bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-400'}`}>
-                        {live ? t('announcements.live') : ann.is_active ? t('announcements.scheduled') : t('common.inactive')}
+                        {live ? t('announcements.live') : !ann.is_active ? t('common.inactive') : expired ? t('announcements.expired') : t('announcements.scheduled')}
                       </span>
                       {ann.title_en && (
                         <span className="text-xs px-1.5 py-0.5 rounded font-medium bg-indigo-100 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300">

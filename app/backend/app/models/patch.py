@@ -26,7 +26,7 @@ class CustomerPatch(Base):
     app_version: Mapped[str] = mapped_column(String(100), nullable=False)
     apply_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
     environment: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
-    status: Mapped[str] = mapped_column(String(50), nullable=False, default="applied", index=True)
+    status: Mapped[str] = mapped_column(String(50), nullable=False, default="planned", index=True)
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_by: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True

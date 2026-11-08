@@ -30,6 +30,8 @@ function statusBadgeClass(status: string): string {
 }
 
 function canModifyPatch(patch: CustomerPatch, userId: string, role: string): boolean {
+  // The backend knows whether a team manager shares a team with the creator.
+  if (patch.can_edit != null) return patch.can_edit
   if (role === 'superadmin' || role === 'team_manager') return true
   return patch.created_by === userId
 }

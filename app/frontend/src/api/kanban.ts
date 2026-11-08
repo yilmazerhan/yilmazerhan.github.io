@@ -57,6 +57,7 @@ export interface Task {
   jira_status_updated_at: string | null
   sort_order: number
   is_archived: boolean
+  can_edit?: boolean | null  // from the backend; same rule it enforces
   created_at: string
   updated_at: string
   labels: TaskLabel[]

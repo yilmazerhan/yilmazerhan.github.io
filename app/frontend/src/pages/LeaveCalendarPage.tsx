@@ -33,7 +33,8 @@ function hexToRgba(hex: string, alpha: number) {
 
 function leavesOnDay(leaves: LeaveRequest[], day: Date): LeaveRequest[] {
   return leaves.filter((l) => {
-    if (l.status === 'cancelled') return false
+    // Only real (approved) or still-possible (pending) absences belong on the calendar.
+    if (l.status === 'cancelled' || l.status === 'rejected') return false
     return isWithinInterval(startOfDay(day), {
       start: startOfDay(parseISO(l.start_date)),
       end: startOfDay(parseISO(l.end_date)),
@@ -183,6 +184,7 @@ export default function LeaveCalendarPage() {
                   <div className="space-y-0.5">
                     {dayLeaves.slice(0, 3).map((leave) => {
                       const color = colorMap.get(leave.user_id) ?? '#999'
+                      const pending = leave.status === 'pending'
                       return (
                         <div
                           key={leave.id}
@@ -190,13 +192,15 @@ export default function LeaveCalendarPage() {
                           onMouseLeave={() => setHoveredLeave(null)}
                           className="relative rounded px-1 py-0.5 text-xs truncate cursor-default"
                           style={{
-                            backgroundColor: hexToRgba(color, 0.25),
-                            borderLeft: `3px solid ${color}`,
+                            // Pending requests are drawn hollow so they don't read as confirmed absences.
+                            backgroundColor: pending ? 'transparent' : hexToRgba(color, 0.25),
+                            borderLeft: `3px ${pending ? 'dashed' : 'solid'} ${color}`,
+                            outline: pending ? `1px dashed ${hexToRgba(color, 0.6)}` : undefined,
                             color: color,
                           }}
-                          title={`${leave.user.full_name}${leave.reason ? ` — ${leave.reason}` : ''}`}
+                          title={`${leave.user.full_name}${pending ? ` (${t('leave.status_pending')})` : ''}${leave.reason ? ` — ${leave.reason}` : ''}`}
                         >
-                          {leave.user.full_name.split(' ')[0]}
+                          {leave.user.full_name.split(' ')[0]}{pending ? ' ?' : ''}
                         </div>
                       )
                     })}

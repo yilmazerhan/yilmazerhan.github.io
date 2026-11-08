@@ -150,7 +150,7 @@
     "description_placeholder": "Bugün ne yaptınız?",
     "save": "Kaydet",
     "cancel": "İptal",
-    "old_record_warning": "3 günden eski kayıtlar yalnızca yönetici düzenleyebilir.",
+    "old_record_warning": "Kayıtlar girildikten 3 gün sonra yalnızca yönetici tarafından düzenlenebilir.",
     "no_records": "Bu tarih aralığında kayıt bulunamadı.",
     "record_count": "{{count}} kayıt · Toplam {{total}} saat",
     "hours_unit": "saat",
@@ -526,7 +526,8 @@
     "lang_optional": "isteğe bağlı",
     "tr_required": "Türkçe başlık ve mesaj zorunludur.",
     "en_placeholder_title": "İngilizce başlık (İngilizce arayüz kullananlar görecek)",
-    "en_placeholder_message": "İngilizce mesaj (İngilizce arayüz kullananlar görecek)"
+    "en_placeholder_message": "İngilizce mesaj (İngilizce arayüz kullananlar görecek)",
+    "expired": "Süresi doldu"
   },
   "email": {
     "templates_title": "E-posta Şablonları",

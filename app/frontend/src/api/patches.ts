@@ -32,6 +32,7 @@ export interface CustomerPatch {
   created_by_user: PatchUser | null
   created_at: string
   updated_at: string
+  can_edit?: boolean | null  // from the backend; same rule it enforces
 }
 
 export interface PatchListResponse {

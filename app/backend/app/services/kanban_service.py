@@ -12,10 +12,13 @@ from app.models.task_history import TaskHistory
 from app.models.task_subtask import TaskSubtask
 from app.models.task_label import TaskLabel
 from app.models.user import User
-from app.core.permissions import can_edit_task, can_delete_task
+from app.core.permissions import can_edit_task
 from app.core.exceptions import NotFoundError, ForbiddenError, ValidationError
 from app.services.notification_service import NotificationService
 from app.schemas.kanban import SubtaskCreate, SubtaskUpdate
+
+
+TASK_PRIORITIES = ("low", "medium", "high", "critical")
 
 
 class KanbanService:
@@ -74,6 +77,35 @@ class KanbanService:
             ).limit(1)
         )
         return result.scalar_one_or_none() is not None
+
+    async def _require_edit(self, task: Task, requester: User, message: str = "Bu görevi düzenleme yetkiniz yok.") -> None:
+        """The one permission rule for changing a task: superadmin, its assignee or
+        creator, or a team manager of the assignee's (or creator's) team."""
+        if can_edit_task(requester, task):
+            return
+        if requester.role == "team_manager" and await self._can_manager_edit_task(requester, task):
+            return
+        raise ForbiddenError(message)
+
+    async def annotate_can_edit(self, tasks: list[Task], requester: User) -> list[Task]:
+        """Set a transient can_edit on each task for the requester (the same rule as
+        _require_edit), with one query for a team manager's teammates."""
+        teammates: set[uuid.UUID] = set()
+        if requester.role == "team_manager":
+            rows = await self.db.execute(
+                select(user_teams.c.user_id).where(
+                    user_teams.c.team_id.in_(
+                        select(user_teams.c.team_id).where(user_teams.c.user_id == requester.id)
+                    )
+                )
+            )
+            teammates = set(rows.scalars().all())
+        for task in tasks:
+            target = task.assignee_id or task.created_by
+            task.can_edit = can_edit_task(requester, task) or (
+                requester.role == "team_manager" and target in teammates
+            )
+        return tasks
 
     async def _can_see_board(self, board: KanbanBoard, requester: User) -> bool:
         """Check if requester can see the given board."""
@@ -256,11 +288,17 @@ class KanbanService:
         await self.db.flush()
         return col
 
-    async def update_column(self, col_id: uuid.UUID, name: Optional[str], color: Optional[str], is_terminal: Optional[bool], sort_order: Optional[int]) -> KanbanColumn:
+    async def update_column(self, col_id: uuid.UUID, name: Optional[str], color: Optional[str], is_terminal: Optional[bool], sort_order: Optional[int], requester: Optional[User] = None) -> KanbanColumn:
         result = await self.db.execute(select(KanbanColumn).where(KanbanColumn.id == col_id))
         col = result.scalar_one_or_none()
         if not col:
             raise NotFoundError("Sütun")
+        if requester is not None and col.board_id is not None:
+            # is_terminal decides what counts as done/overdue for every task in
+            # the column, so it belongs to whoever manages the board.
+            board = await self.db.get(KanbanBoard, col.board_id)
+            if board is not None and not await self._can_manage_board(board, requester):
+                raise ForbiddenError("Bu panonun sütunlarını düzenleme yetkiniz yok.")
         if name is not None:
             col.name = name
         if color is not None:
@@ -284,6 +322,24 @@ class KanbanService:
         )
         if count.scalar_one() > 0:
             raise ValidationError("Sütunda aktif görevler var. Önce taşıyın veya arşivleyin.")
+        # Archived tasks would be hard-deleted by the cascade together with their
+        # history, comments and subtasks; park them in another column of the board.
+        archived = await self.db.execute(
+            select(func.count()).where(Task.column_id == col_id, Task.is_archived == True)
+        )
+        if archived.scalar_one() > 0:
+            target = await self.db.execute(
+                select(KanbanColumn.id)
+                .where(KanbanColumn.board_id == col.board_id, KanbanColumn.id != col_id)
+                .order_by(KanbanColumn.sort_order)
+                .limit(1)
+            )
+            target_id = target.scalar_one_or_none()
+            if target_id is None:
+                raise ValidationError("Panonun son sütunu arşivlenmiş görevler içerirken silinemez.")
+            await self.db.execute(
+                sa_update(Task).where(Task.column_id == col_id).values(column_id=target_id)
+            )
         await self.db.delete(col)
         await self.db.flush()
 
@@ -592,9 +648,11 @@ class KanbanService:
         label_ids: Optional[list[uuid.UUID]] = None,  # None = no change; [] = clear
     ) -> Task:
         task = await self._get_task(task_id)
-        if not can_edit_task(requester, task):
-            if requester.role != "team_manager" or not await self._can_manager_edit_task(requester, task):
-                raise ForbiddenError("Bu görevi düzenleme yetkiniz yok.")
+        await self._require_edit(task, requester)
+        if task.is_archived and is_archived is not False:
+            raise ValidationError("Arşivlenmiş görev düzenlenemez; önce arşivden çıkarın.")
+        if priority is not None and priority not in TASK_PRIORITIES:
+            raise ValidationError("Öncelik low, medium, high veya critical olmalıdır.")
 
         changes: list[dict] = []
 
@@ -632,6 +690,9 @@ class KanbanService:
             new_jira = (jira_ticket or "").strip() or None
             if new_jira != task.jira_ticket:
                 changes.append({"field": "jira_ticket", "old": task.jira_ticket, "new": new_jira})
+                # The mirrored status belonged to the previous ticket.
+                task.jira_status = None
+                task.jira_status_updated_at = None
             task.jira_ticket = new_jira
         if is_archived is not None and is_archived != task.is_archived:
             changes.append({"field": "archived", "old": str(task.is_archived), "new": str(is_archived)})
@@ -702,13 +763,18 @@ class KanbanService:
         requester: User,
     ) -> Task:
         task = await self._get_task(task_id)
-        if not can_edit_task(requester, task):
-            if requester.role != "team_manager" or not await self._can_manager_edit_task(requester, task):
-                raise ForbiddenError("Bu görevi taşıma yetkiniz yok.")
+        await self._require_edit(task, requester, "Bu görevi taşıma yetkiniz yok.")
+        if task.is_archived:
+            raise ValidationError("Arşivlenmiş görev taşınamaz; önce arşivden çıkarın.")
 
         col = await self.db.execute(select(KanbanColumn).where(KanbanColumn.id == column_id))
-        if not col.scalar_one_or_none():
+        target_col = col.scalar_one_or_none()
+        if not target_col:
             raise NotFoundError("Sütun")
+        if task.column is not None and target_col.board_id != task.column.board_id:
+            # Every board has columns with the same names, so a cross-board move
+            # is easy to make by mistake and would carry the task out of view.
+            raise ValidationError("Görev yalnızca kendi panosundaki bir sütuna taşınabilir.")
 
         old_column_id = task.column_id
         old_sort_order = task.sort_order
@@ -769,7 +835,7 @@ class KanbanService:
         await self.db.flush()
         await self.db.refresh(task, ["updated_at", "assignee", "creator", "column"])
         new_col_name = task.column.name if task.column else str(column_id)
-        if str(old_col_name) != str(new_col_name):
+        if old_column_id != column_id:
             await self._write_history(
                 task.id, requester.id, "moved",
                 [{"field": "column", "old": old_col_name, "new": new_col_name}],
@@ -778,9 +844,9 @@ class KanbanService:
 
     async def delete_task(self, task_id: uuid.UUID, requester: User) -> None:
         task = await self._get_task(task_id)
-        if not can_delete_task(requester, task):
-            if requester.role != "team_manager" or not await self._can_manager_edit_task(requester, task):
-                raise ForbiddenError("Bu görevi silme yetkiniz yok.")
+        await self._require_edit(task, requester, "Bu görevi silme yetkiniz yok.")
+        if task.is_archived:
+            return
         task.is_archived = True
         await self._write_history(task.id, requester.id, "archived")
         await self.db.flush()
@@ -857,9 +923,9 @@ class KanbanService:
         return list(result.scalars().all())
 
     async def create_subtask(self, task_id: uuid.UUID, data: SubtaskCreate, requester: Optional[User] = None) -> TaskSubtask:
-        # Verify task access
+        # Changing a checklist is editing the task.
         if requester:
-            await self.get_task(task_id, requester)
+            await self._require_edit(await self.get_task(task_id, requester), requester)
         subtask = TaskSubtask(task_id=task_id, **data.model_dump())
         self.db.add(subtask)
         await self.db.flush()
@@ -868,9 +934,9 @@ class KanbanService:
 
     async def update_subtask(self, task_id: uuid.UUID, subtask_id: uuid.UUID, data: SubtaskUpdate, requester: Optional[User] = None) -> TaskSubtask:
         from fastapi import HTTPException
-        # Verify task access
+        # Changing a checklist is editing the task.
         if requester:
-            await self.get_task(task_id, requester)
+            await self._require_edit(await self.get_task(task_id, requester), requester)
         result = await self.db.execute(
             select(TaskSubtask).where(TaskSubtask.id == subtask_id, TaskSubtask.task_id == task_id)
         )
@@ -885,9 +951,9 @@ class KanbanService:
 
     async def delete_subtask(self, task_id: uuid.UUID, subtask_id: uuid.UUID, requester: Optional[User] = None) -> None:
         from fastapi import HTTPException
-        # Verify task access
+        # Changing a checklist is editing the task.
         if requester:
-            await self.get_task(task_id, requester)
+            await self._require_edit(await self.get_task(task_id, requester), requester)
         result = await self.db.execute(
             select(TaskSubtask).where(TaskSubtask.id == subtask_id, TaskSubtask.task_id == task_id)
         )
@@ -990,25 +1056,28 @@ class KanbanService:
         if len(task_ids) > 200:
             from fastapi import HTTPException
             raise HTTPException(status_code=400, detail="En fazla 200 görev aynı anda güncellenebilir.")
-        # Validate access for every task using the same junction-table ACL as get_task().
-        # This prevents BOLA: an attacker passing arbitrary task IDs in a bulk request
-        # cannot bypass per-task authorization the way the old FK-based check allowed.
-        tasks: list[Task] = []
+        if requester is None:
+            raise ForbiddenError("Toplu güncelleme için kullanıcı gerekli.")
+        # Every task goes through the same paths as a single edit, so it gets the
+        # same permission check (edit, not just read), validation, history rows
+        # and assignment notifications.
         for tid in task_ids:
-            if requester:
-                task = await self.get_task(tid, requester)  # raises ForbiddenError if unauthorized
-            else:
-                task = await self._get_task(tid)
-            tasks.append(task)
-
-        for task in tasks:
+            await self.get_task(tid, requester)  # 404 / visibility before anything changes
+        for tid in task_ids:
+            if is_archived is False:
+                await self.update_task(tid, requester, is_archived=False)
+            if assignee_id is not None or priority is not None:
+                await self.update_task(
+                    tid, requester,
+                    assignee_id=assignee_id if assignee_id is not None else ...,
+                    priority=priority,
+                )
             if column_id is not None:
-                task.column_id = column_id
-            if assignee_id is not None:
-                task.assignee_id = assignee_id
-            if priority is not None:
-                task.priority = priority
-            if is_archived is not None:
-                task.is_archived = is_archived
-        await self.db.flush()
-        return len(tasks)
+                end = await self.db.execute(
+                    select(func.coalesce(func.max(Task.sort_order) + 1, 0))
+                    .where(Task.column_id == column_id, Task.is_archived == False, Task.id != tid)
+                )
+                await self.move_task(tid, column_id, end.scalar_one(), requester)
+            if is_archived is True:
+                await self.delete_task(tid, requester)
+        return len(task_ids)

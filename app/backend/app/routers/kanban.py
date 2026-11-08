@@ -170,11 +170,11 @@ async def create_column(
 async def update_column(
     col_id: uuid.UUID,
     body: ColumnUpdate,
-    _: Annotated[User, Depends(require_manager_or_above)],
+    current_user: Annotated[User, Depends(require_manager_or_above)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
     svc = KanbanService(db)
-    return await svc.update_column(col_id, body.name, body.color, body.is_terminal, body.sort_order)
+    return await svc.update_column(col_id, body.name, body.color, body.is_terminal, body.sort_order, requester=current_user)
 
 
 @router.delete("/columns/{col_id}", response_model=MessageResponse)
@@ -235,6 +235,7 @@ async def list_tasks(
         skip=skip,
         limit=limit,
     )
+    await svc.annotate_can_edit(items, current_user)
     return {"items": items, "total": total, "skip": skip, "limit": limit}
 
 
@@ -292,7 +293,9 @@ async def get_task(
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
     svc = KanbanService(db)
-    return await svc.get_task(task_id, current_user)
+    task = await svc.get_task(task_id, current_user)
+    await svc.annotate_can_edit([task], current_user)
+    return task
 
 
 @router.patch("/tasks/{task_id}", response_model=TaskResponse)

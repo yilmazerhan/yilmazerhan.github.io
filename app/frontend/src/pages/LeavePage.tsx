@@ -290,11 +290,10 @@ export default function LeavePage() {
                   </>
                 )}
 
-                {/* Cancel/withdraw: owner on their own active leave, or manager on an
-                    already-approved leave. Pending leaves use the manager approve/reject
-                    controls above instead, so we don't show a duplicate X here. */}
-                {leave.status !== 'cancelled' && leave.status !== 'rejected' &&
-                  (leave.user_id === user?.id || (isManager && leave.status === 'approved')) && (
+                {/* Cancel/withdraw, as the backend allows it: the owner withdraws a
+                    request nobody has reviewed yet; a manager cancels an approved leave. */}
+                {((leave.user_id === user?.id && leave.status === 'pending') ||
+                  (isManager && leave.status === 'approved')) && (
                     <button
                       onClick={() => handleCancel(leave)}
                       className="p-1.5 rounded text-gray-400 hover:text-orange-500"

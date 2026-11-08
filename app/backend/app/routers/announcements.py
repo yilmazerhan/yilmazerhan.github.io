@@ -11,7 +11,7 @@ from app.models.user_team import user_teams
 from app.models.announcement import Announcement
 from app.schemas.announcement import AnnouncementCreate, AnnouncementUpdate, AnnouncementResponse
 from app.core.dependencies import get_current_user, require_superadmin
-from app.core.exceptions import NotFoundError
+from app.core.exceptions import NotFoundError, ValidationError
 
 router = APIRouter(prefix="/announcements", tags=["announcements"])
 
@@ -117,9 +117,13 @@ async def update_announcement(
     if body.type is not None: ann.type = body.type
     if body.target_type is not None: ann.target_type = body.target_type
     if body.target_ids is not None: ann.target_ids = [str(i) for i in body.target_ids]
+    if ann.target_type == "all":
+        ann.target_ids = None  # leftover targets would come back if targeting is narrowed again
     if body.starts_at is not None: ann.starts_at = body.starts_at
-    if body.ends_at is not None: ann.ends_at = body.ends_at
+    if "ends_at" in body.model_fields_set: ann.ends_at = body.ends_at  # null clears it
     if body.is_active is not None: ann.is_active = body.is_active
+    if ann.ends_at is not None and ann.ends_at <= ann.starts_at:
+        raise ValidationError("Bitiş zamanı başlangıçtan sonra olmalıdır.")
 
     await db.flush()
     await db.refresh(ann)

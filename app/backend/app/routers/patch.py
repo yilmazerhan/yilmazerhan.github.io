@@ -63,6 +63,7 @@ async def list_patches(
         date_from=date_from,
         date_to=date_to,
     )
+    await svc.annotate_can_edit(items, current_user)
     return PatchListResponse(items=items, total=total, skip=skip, limit=limit)
 
 
@@ -84,7 +85,9 @@ async def get_patch(
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
     svc = PatchService(db)
-    return await svc.get_patch(patch_id)
+    patch = await svc.get_patch(patch_id)
+    await svc.annotate_can_edit([patch], current_user)
+    return patch
 
 
 @router.patch("/{patch_id}", response_model=PatchResponse)

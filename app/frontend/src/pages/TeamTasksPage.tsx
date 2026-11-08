@@ -222,6 +222,9 @@ function KanbanCard({
   const { t, i18n } = useTranslation()
   const dateLocale = i18n.language === 'tr' ? tr : enUS
   const doneCount = task.assignees.filter((a) => a.completed_at).length
+  // Deleting is the creator's or a superadmin's call (the backend refuses others).
+  const user = useAuthStore((s) => s.user)
+  const canDelete = user?.role === 'superadmin' || (!!user && task.created_by === user.id)
 
   const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({
     id: task.id,
@@ -276,12 +279,14 @@ function KanbanCard({
               >
                 <Pencil className="h-3.5 w-3.5" />
               </button>
-              <button
-                onClick={(e) => { e.stopPropagation(); onDelete() }}
-                className="p-1 rounded text-gray-300 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </button>
+              {canDelete && (
+                <button
+                  onClick={(e) => { e.stopPropagation(); onDelete() }}
+                  className="p-1 rounded text-gray-300 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              )}
             </>
           )}
         </div>
@@ -531,7 +536,17 @@ function TaskModal({ task, onClose }: TaskModalProps) {
     if (!deadline) { setError(t('common.required_fields')); return }
     try {
       if (task) {
-        await updateTask.mutateAsync({ id: task.id, title, description: description || undefined, deadline, reminder_days_before: reminderDays, status: status as TeamTask['status'], assignee_ids: assigneeIds })
+        // Send assignees only when they changed: the backend checks every listed
+        // assignee is in the manager's teams, so re-sending an unchanged list that
+        // contains someone else's member would block an unrelated edit.
+        const original = task.assignees.map((a) => a.id)
+        const assigneesChanged =
+          original.length !== assigneeIds.length || original.some((id) => !assigneeIds.includes(id))
+        await updateTask.mutateAsync({
+          id: task.id, title, description: description || undefined, deadline,
+          reminder_days_before: reminderDays, status: status as TeamTask['status'],
+          ...(assigneesChanged ? { assignee_ids: assigneeIds } : {}),
+        })
       } else {
         await createTask.mutateAsync({ title, description: description || undefined, deadline, reminder_days_before: reminderDays, assignee_ids: assigneeIds })
       }
@@ -670,6 +685,7 @@ export default function TeamTasksPage() {
   const dateLocale = i18n.language === 'tr' ? tr : enUS
   const user = useAuthStore((s) => s.user)
   const isManager = user?.role === 'superadmin' || user?.role === 'team_manager'
+  const canDeleteTask = (task: TeamTask) => user?.role === 'superadmin' || (!!user && task.created_by === user.id)
 
   const { data: tasks = [], isLoading } = useTeamTasks()
   const deleteTask = useDeleteTeamTask()
@@ -927,9 +943,11 @@ export default function TeamTasksPage() {
                               <button onClick={() => openEdit(task)} className="p-1.5 rounded text-gray-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/20">
                                 <Pencil className="h-4 w-4" />
                               </button>
-                              <button onClick={() => handleDelete(task)} className="p-1.5 rounded text-gray-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20">
-                                <Trash2 className="h-4 w-4" />
-                              </button>
+                              {canDeleteTask(task) && (
+                                <button onClick={() => handleDelete(task)} className="p-1.5 rounded text-gray-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20">
+                                  <Trash2 className="h-4 w-4" />
+                                </button>
+                              )}
                             </>
                           )}
                         </div>
@@ -1021,9 +1039,11 @@ export default function TeamTasksPage() {
                         <button onClick={() => openEdit(task)} className="p-1.5 rounded text-gray-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/20">
                           <Pencil className="h-4 w-4" />
                         </button>
-                        <button onClick={() => handleDelete(task)} className="p-1.5 rounded text-gray-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20">
-                          <Trash2 className="h-4 w-4" />
-                        </button>
+                        {canDeleteTask(task) && (
+                          <button onClick={() => handleDelete(task)} className="p-1.5 rounded text-gray-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20">
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        )}
                       </>
                     )}
                   </div>
