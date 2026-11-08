@@ -18,8 +18,25 @@ apiClient.interceptors.request.use((config: InternalAxiosRequestConfig) => {
   return config
 })
 
-// On 401: attempt token refresh, then retry original request
+// One refresh at a time per page: the refresh token rotates, so a second request
+// carrying the same cookie would be refused and log the user out.
 let refreshPromise: Promise<string> | null = null
+
+export function refreshAccessToken(): Promise<string> {
+  if (!refreshPromise) {
+    refreshPromise = axios
+      .post(`${BASE_URL}/api/v1/auth/refresh`, {}, { withCredentials: true })
+      .then((res) => {
+        const newToken: string = res.data.access_token
+        useAuthStore.getState().setToken(newToken)
+        return newToken
+      })
+      .finally(() => { refreshPromise = null })
+  }
+  return refreshPromise
+}
+
+// On 401: attempt token refresh, then retry original request
 
 apiClient.interceptors.response.use(
   (response) => response,
@@ -34,18 +51,7 @@ apiClient.interceptors.response.use(
       original._retry = true
 
       try {
-        if (!refreshPromise) {
-          refreshPromise = axios
-            .post(`${BASE_URL}/api/v1/auth/refresh`, {}, { withCredentials: true })
-            .then((res) => {
-              const newToken: string = res.data.access_token
-              useAuthStore.getState().setToken(newToken)
-              return newToken
-            })
-            .finally(() => { refreshPromise = null })
-        }
-
-        const newToken = await refreshPromise
+        const newToken = await refreshAccessToken()
         original.headers.Authorization = `Bearer ${newToken}`
         return apiClient(original)
       } catch {

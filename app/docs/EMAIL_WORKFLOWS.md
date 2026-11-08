@@ -16,13 +16,15 @@ Celery Beat (15 min) ──► evaluate_all_workflows()
 
 | Trigger | Evaluation | Description |
 |---------|-----------|-------------|
-| `task_due_soon` | Every 15 min | Tasks with `due_date = TODAY + N days` where N from `trigger_config.days_before` |
-| `task_overdue` | Every 15 min | Non-terminal column tasks past `due_date` |
-| `task_status_changed` | Event-driven | Fired immediately when task moves to new column |
-| `task_assigned` | Event-driven | Fired immediately when `assignee_id` changes |
-| `worklog_reminder` | Daily at 17:00 | Users with no `work_log` entry for today |
-| `account_activation` | Event-driven | On `POST /auth/register` |
-| `password_reset` | Event-driven | On `POST /auth/forgot-password` |
+| `task_due_soon` | Every 15 min | Open tasks with `due_date = TODAY + N days` where N from `trigger_config.days_before` |
+| `task_overdue` | Every 15 min | Open tasks past `due_date` |
+| `worklog_reminder` | Daily at `send_hour` (default 17:00) | Users with no `work_log` entry for today |
+| `dashboard_report` | Daily at `send_hour` (default 08:00) | Dashboard summary for the day |
+
+"Open" = not archived, not in a terminal column, not on an archived board. These are the only
+triggers a workflow can be created with. Activation and password-reset mails are sent directly
+by the auth endpoints, and task assignment / status changes produce in-app notifications;
+workflows with those triggers used to be accepted but never fired.
 
 ## Recipient Types
 
@@ -59,7 +61,7 @@ Celery Beat (15 min) ──► evaluate_all_workflows()
 
 ## Duplication Prevention
 
-Before sending, the system queries `email_logs` to check if the same `workflow_id + recipient + task/date` combination was already sent today. If found, the send is skipped silently.
+Before sending, the system queries `email_logs` (which records `task_id`) to check if the same `workflow_id + recipient + task` combination was already sent since local midnight. If found, the send is skipped silently. Failed sends do not count, so they are retried on the next run. Only one evaluator runs at a time (a Postgres advisory lock shared by the scheduler, *Test run* and *Evaluate now*).
 
 ## Template Variables
 

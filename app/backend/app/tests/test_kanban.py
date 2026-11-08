@@ -136,7 +136,10 @@ class TestKanbanTasks:
 
     async def test_move_task(self, client: AsyncClient, regular_user: User, db: AsyncSession):
         col1 = await create_column(db, "Kaynaktan", sort_order=3)
-        col2 = await create_column(db, "Hedefe", sort_order=4)
+        # Same board: moving a task to another board's column is refused.
+        col2 = KanbanColumn(name="Hedefe", color="#3b82f6", sort_order=4, is_terminal=False, board_id=col1.board_id)
+        db.add(col2)
+        await db.flush()
         task = await create_task(db, "Taşınacak Görev", col1.id, regular_user.id)
 
         headers = await get_auth_headers(client, regular_user.email, "User123!")

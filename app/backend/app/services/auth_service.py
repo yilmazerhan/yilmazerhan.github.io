@@ -205,7 +205,7 @@ class AuthService:
             select(RefreshToken).where(
                 RefreshToken.token_hash == token_hash,
                 RefreshToken.revoked == False,
-            ).with_for_update()  # two tabs refreshing at once must not fork the session
+            )
         )
         record = result.scalar_one_or_none()
         if not record:

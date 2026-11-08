@@ -86,8 +86,8 @@ Requires: superadmin role
 | DELETE | `/worklogs/work-types/{id}` | superadmin | Delete work type |
 
 ### 3-Day Edit Rule
-- Regular users can only edit/delete their own logs within 3 days of `log_date`.
-- Team managers can edit logs from their team without time restriction.
+- Regular users can only edit/delete their own logs within 3 days of entering them (`created_at`, not `log_date`).
+- Team managers can edit logs of anyone who shares a team with them without time restriction; otherwise the 3-day rule applies to them too.
 - Superadmin can edit any log without restriction.
 
 ---

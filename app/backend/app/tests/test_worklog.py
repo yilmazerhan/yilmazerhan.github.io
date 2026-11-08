@@ -1,5 +1,5 @@
 import pytest
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
@@ -28,6 +28,8 @@ async def create_log(db: AsyncSession, user_id, work_type_id, log_date=None, day
         log_date=d,
         duration_hours=2.0,
         description="Test açıklaması",
+        # Entered on its log date: the owner's edit window counts from created_at.
+        created_at=datetime.now(timezone.utc) - timedelta(days=days_ago),
     )
     db.add(log)
     await db.flush()
