@@ -55,6 +55,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { to: '/responsibility', icon: BookOpen, labelKey: 'nav.responsibility' },
       { to: '/inventory', icon: Database, labelKey: 'nav.inventory' },
+      { to: '/monitoring', icon: Activity, labelKey: 'nav.monitoring' },
       { to: '/patches', icon: Layers, labelKey: 'nav.patches' },
     ],
   },

@@ -21,6 +21,8 @@ from app.routers.patch import router as patch_router
 from app.routers.team_tasks import router as team_tasks_router
 from app.routers.responsibility import router as responsibility_router
 from app.routers.release import router as release_router
+from app.routers.monitoring import router as monitoring_router
+from app.services.monitoring.service import scheduler_loop as monitoring_scheduler_loop
 
 logger = logging.getLogger(__name__)
 
@@ -157,6 +159,7 @@ async def lifespan(app: FastAPI):
     _tasks = [
         asyncio.create_task(_backup_scheduler_loop()),
         asyncio.create_task(_email_scheduler_loop()),
+        asyncio.create_task(monitoring_scheduler_loop()),
     ]
     yield
     for t in _tasks:
@@ -230,6 +233,7 @@ app.include_router(patch_router, prefix="/api/v1")
 app.include_router(team_tasks_router, prefix="/api/v1")
 app.include_router(responsibility_router, prefix="/api/v1")
 app.include_router(release_router, prefix="/api/v1")
+app.include_router(monitoring_router, prefix="/api/v1")
 
 
 # ─── Health check ─────────────────────────────────────────────────────────

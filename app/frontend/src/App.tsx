@@ -36,6 +36,7 @@ import PatchesPage from '@/pages/PatchesPage'
 import TeamTasksPage from '@/pages/TeamTasksPage'
 import ResponsibilityPage from '@/pages/ResponsibilityPage'
 import ReleaseCalendarPage from '@/pages/ReleaseCalendarPage'
+import MonitoringPage from '@/pages/MonitoringPage'
 
 function BrandingInit() {
   const { data: branding } = useQuery({
@@ -99,6 +100,7 @@ export default function App() {
             <Route path="/leave" element={<LeavePage />} />
             <Route path="/reports" element={<ReportsPage />} />
             <Route path="/profile" element={<ProfilePage />} />
+            <Route path="/monitoring" element={<MonitoringPage />} />
             <Route path="/inventory" element={<InventoryPage />} />
             <Route path="/patches" element={<PatchesPage />} />
             <Route path="/team-tasks" element={<TeamTasksPage />} />
