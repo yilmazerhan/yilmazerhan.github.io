@@ -27,6 +27,8 @@ class PermissionOverride(Base):
             "branding",
             "inventory",
             "monitoring",
+            "releases",
+            "responsibility",
             name="permission_module",
         ),
         nullable=False,

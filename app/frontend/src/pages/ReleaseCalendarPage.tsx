@@ -7,7 +7,7 @@ import {
   Plus, Pencil, Trash2, Loader2, X, GanttChartSquare, List, Image as ImageIcon,
   FileText, Rocket, Flag, CalendarDays,
 } from 'lucide-react'
-import { useAuthStore } from '@/store/authStore'
+import { useMyEffectivePermissions } from '@/api/users'
 import ReleaseGanttChart from '@/components/releases/ReleaseGanttChart'
 import {
   STATUS_KEYS, MILESTONE_KEYS, STATUS_COLOR, STATUS_TEXT, MILESTONE_COLOR,
@@ -301,6 +301,7 @@ function StatusBadge({ status, t }: { status: PhaseStatus; t: (k: string) => str
 function ReleaseListCard({
   release,
   canEdit,
+  canDelete,
   t,
   onEditRelease,
   onDeleteRelease,
@@ -313,6 +314,7 @@ function ReleaseListCard({
 }: {
   release: Release
   canEdit: boolean
+  canDelete: boolean
   t: (k: string) => string
   onEditRelease: () => void
   onDeleteRelease: () => void
@@ -340,14 +342,18 @@ function ReleaseListCard({
             <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5 whitespace-pre-line">{release.description}</p>
           )}
         </div>
-        {canEdit && (
+        {(canEdit || canDelete) && (
           <div className="flex items-center gap-1 flex-shrink-0">
+            {canEdit && (
             <button onClick={onEditRelease} className="p-1.5 text-gray-400 hover:text-blue-500 rounded-lg hover:bg-white/60 dark:hover:bg-gray-700/60">
               <Pencil className="h-4 w-4" />
             </button>
+            )}
+            {canDelete && (
             <button onClick={onDeleteRelease} className="p-1.5 text-gray-400 hover:text-red-500 rounded-lg hover:bg-white/60 dark:hover:bg-gray-700/60">
               <Trash2 className="h-4 w-4" />
             </button>
+            )}
           </div>
         )}
       </div>
@@ -453,8 +459,9 @@ type ModalState =
 
 export default function ReleaseCalendarPage() {
   const { t, i18n } = useTranslation()
-  const user = useAuthStore((s) => s.user)
-  const canEdit = user?.role === 'superadmin'
+  const { data: perms } = useMyEffectivePermissions()
+  const rel = perms?.permissions?.releases
+  const canCreate = !!rel?.create, canEdit = !!rel?.edit, canDelete = !!rel?.delete
   const locale = i18n.language.startsWith('tr') ? tr : enUS
 
   const [view, setView] = useState<'roadmap' | 'list'>('roadmap')
@@ -634,7 +641,7 @@ export default function ReleaseCalendarPage() {
             </>
           )}
 
-          {canEdit && (
+          {canCreate && (
             <button
               onClick={() => setModal({ kind: 'release', release: null })}
               className="px-4 py-2 bg-primary-500 hover:bg-primary-600 text-white text-sm font-medium rounded-lg transition-colors flex items-center gap-2 shadow-sm shadow-primary-500/30"
@@ -657,7 +664,7 @@ export default function ReleaseCalendarPage() {
             <Rocket className="h-8 w-8 text-gray-400" />
           </div>
           <p className="text-base font-medium text-gray-700 dark:text-gray-300">{t('releases.no_releases')}</p>
-          {canEdit && (
+          {canCreate && (
             <button
               onClick={() => setModal({ kind: 'release', release: null })}
               className="px-4 py-2 text-sm font-medium bg-primary-500 text-white rounded-lg hover:bg-primary-600 flex items-center gap-2"
@@ -685,6 +692,7 @@ export default function ReleaseCalendarPage() {
               key={rel.id}
               release={rel}
               canEdit={canEdit}
+              canDelete={canDelete}
               t={t}
               onEditRelease={() => setModal({ kind: 'release', release: rel })}
               onDeleteRelease={() => handleDeleteRelease(rel.id)}

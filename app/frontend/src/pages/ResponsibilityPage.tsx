@@ -6,8 +6,7 @@ import {
 } from 'lucide-react'
 import { jsPDF } from 'jspdf'
 import { toast } from '@/store/toastStore'
-import { useAuthStore } from '@/store/authStore'
-import { useUsers } from '@/api/users'
+import { useUsers, useMyEffectivePermissions } from '@/api/users'
 import {
   useResponsibilityGroups,
   useCreateGroup,
@@ -398,14 +397,14 @@ function MemberModal({
 function MemberRow({
   member,
   groupColor,
-  isSuperadmin,
+  canEdit,
   onEdit,
   onRemove,
   moduleFilter,
 }: {
   member: ResponsibilityMember
   groupColor: string
-  isSuperadmin: boolean
+  canEdit: boolean
   onEdit: () => void
   onRemove: () => void
   moduleFilter: string
@@ -456,7 +455,7 @@ function MemberRow({
           </span>
         )}
       </div>
-      {isSuperadmin && (
+      {canEdit && (
         <div className="flex items-center gap-0.5 flex-shrink-0 opacity-0 group-hover:opacity-100 transition-opacity">
           <button
             onClick={onEdit}
@@ -480,7 +479,8 @@ function MemberRow({
 
 function GroupCard({
   group,
-  isSuperadmin,
+  canEdit,
+  canDelete,
   userFilter,
   moduleFilter,
   onEditGroup,
@@ -490,7 +490,8 @@ function GroupCard({
   onRemoveMember,
 }: {
   group: ResponsibilityGroup
-  isSuperadmin: boolean
+  canEdit: boolean
+  canDelete: boolean
   userFilter: string
   moduleFilter: string
   onEditGroup: () => void
@@ -558,8 +559,9 @@ function GroupCard({
             <ChevronUp className="h-4 w-4 text-gray-400 flex-shrink-0" />
           )}
         </button>
-        {isSuperadmin && (
+        {(canEdit || canDelete) && (
           <div className="flex items-center gap-1 flex-shrink-0">
+            {canEdit && (<>
             <button
               onClick={onAddMember}
               className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors text-white hover:opacity-90"
@@ -574,12 +576,15 @@ function GroupCard({
             >
               <Pencil className="h-4 w-4" />
             </button>
+            </>)}
+            {canDelete && (
             <button
               onClick={onDeleteGroup}
               className="p-1.5 text-gray-400 hover:text-red-500 rounded-lg hover:bg-white/60 dark:hover:bg-gray-700/60 transition-colors"
             >
               <Trash2 className="h-4 w-4" />
             </button>
+            )}
           </div>
         )}
       </div>
@@ -602,7 +607,7 @@ function GroupCard({
                 key={member.id}
                 member={member}
                 groupColor={group.color}
-                isSuperadmin={isSuperadmin}
+                canEdit={canEdit}
                 onEdit={() => onEditMember(member)}
                 onRemove={() => onRemoveMember(member.id)}
                 moduleFilter={moduleFilter}
@@ -619,8 +624,9 @@ function GroupCard({
 
 export default function ResponsibilityPage() {
   const { t } = useTranslation()
-  const user = useAuthStore((s) => s.user)
-  const isSuperadmin = user?.role === 'superadmin'
+  const { data: perms } = useMyEffectivePermissions()
+  const resp = perms?.permissions?.responsibility
+  const canCreate = !!resp?.create, canEdit = !!resp?.edit, canDelete = !!resp?.delete
 
   const [userFilter, setUserFilter] = useState('')
   const [moduleFilter, setModuleFilter] = useState('')
@@ -980,7 +986,7 @@ export default function ResponsibilityPage() {
             {exporting === 'pdf' ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileText className="h-4 w-4" />}
             PDF
           </button>
-          {isSuperadmin && (
+          {canCreate && (
             <button
               onClick={openAddGroup}
               className="flex items-center gap-2 px-4 py-2.5 bg-primary-500 hover:bg-primary-600 text-white text-sm font-medium rounded-xl transition-colors shadow-sm shadow-primary-500/30"
@@ -1049,13 +1055,13 @@ export default function ResponsibilityPage() {
                   ? t('responsibility.no_results')
                   : t('responsibility.no_groups')}
               </p>
-              {isSuperadmin && !userFilter && !moduleFilter && (
+              {canCreate && !userFilter && !moduleFilter && (
                 <p className="text-sm text-gray-400 mt-1">
                   {t('responsibility.no_groups_hint')}
                 </p>
               )}
             </div>
-            {isSuperadmin && !userFilter && !moduleFilter && (
+            {canCreate && !userFilter && !moduleFilter && (
               <button
                 onClick={openAddGroup}
                 className="flex items-center gap-2 px-4 py-2 text-sm font-medium bg-primary-500 text-white rounded-xl hover:bg-primary-600 transition-colors"
@@ -1071,7 +1077,8 @@ export default function ResponsibilityPage() {
               <GroupCard
                 key={group.id}
                 group={group}
-                isSuperadmin={isSuperadmin}
+                canEdit={canEdit}
+                canDelete={canDelete}
                 userFilter={userFilter}
                 moduleFilter={moduleFilter}
                 onEditGroup={() => openEditGroup(group)}

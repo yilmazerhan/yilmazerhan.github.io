@@ -12,14 +12,14 @@ from app.schemas.responsibility import (
 )
 from app.schemas.auth import MessageResponse
 from app.services.responsibility_service import ResponsibilityService
-from app.core.dependencies import get_current_user, require_superadmin
+from app.core.dependencies import require_permission
 
 router = APIRouter(prefix="/responsibility-groups", tags=["responsibility"])
 
 
 @router.get("", response_model=list[GroupResponse])
 async def list_groups(
-    _: Annotated[User, Depends(get_current_user)],
+    _: Annotated[User, Depends(require_permission("responsibility", "view"))],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
     svc = ResponsibilityService(db)
@@ -29,7 +29,7 @@ async def list_groups(
 @router.post("", response_model=GroupResponse, status_code=201)
 async def create_group(
     body: GroupCreate,
-    _: Annotated[User, Depends(require_superadmin)],
+    _: Annotated[User, Depends(require_permission("responsibility", "create"))],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
     svc = ResponsibilityService(db)
@@ -45,7 +45,7 @@ async def create_group(
 async def update_group(
     group_id: uuid.UUID,
     body: GroupUpdate,
-    _: Annotated[User, Depends(require_superadmin)],
+    _: Annotated[User, Depends(require_permission("responsibility", "edit"))],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
     svc = ResponsibilityService(db)
@@ -55,7 +55,7 @@ async def update_group(
 @router.delete("/{group_id}", response_model=MessageResponse)
 async def delete_group(
     group_id: uuid.UUID,
-    _: Annotated[User, Depends(require_superadmin)],
+    _: Annotated[User, Depends(require_permission("responsibility", "delete"))],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
     svc = ResponsibilityService(db)
@@ -67,7 +67,7 @@ async def delete_group(
 async def add_member(
     group_id: uuid.UUID,
     body: MemberCreate,
-    _: Annotated[User, Depends(require_superadmin)],
+    _: Annotated[User, Depends(require_permission("responsibility", "edit"))],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
     svc = ResponsibilityService(db)
@@ -79,7 +79,7 @@ async def update_member(
     group_id: uuid.UUID,
     member_id: uuid.UUID,
     body: MemberUpdate,
-    _: Annotated[User, Depends(require_superadmin)],
+    _: Annotated[User, Depends(require_permission("responsibility", "edit"))],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
     svc = ResponsibilityService(db)
@@ -90,7 +90,7 @@ async def update_member(
 async def remove_member(
     group_id: uuid.UUID,
     member_id: uuid.UUID,
-    _: Annotated[User, Depends(require_superadmin)],
+    _: Annotated[User, Depends(require_permission("responsibility", "edit"))],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
     svc = ResponsibilityService(db)

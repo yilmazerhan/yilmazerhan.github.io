@@ -47,7 +47,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { to: '/gantt', icon: GanttChartSquare, labelKey: 'nav.gantt' },
       { to: '/timeline', icon: Activity, labelKey: 'nav.timeline' },
-      { to: '/releases', icon: Rocket, labelKey: 'nav.releases' },
+      { to: '/releases', icon: Rocket, labelKey: 'nav.releases', requiredModule: 'releases' },
       { to: '/leave', icon: CalendarDays, labelKey: 'nav.leave' },
       { to: '/leave/calendar', icon: CalendarRange, labelKey: 'nav.leave_calendar', requiredRole: ['superadmin', 'team_manager'] },
       { to: '/reports', icon: BarChart3, labelKey: 'nav.reports' },
@@ -56,7 +56,7 @@ const NAV_GROUPS: NavGroup[] = [
   {
     labelKey: 'nav.group_resources',
     items: [
-      { to: '/responsibility', icon: BookOpen, labelKey: 'nav.responsibility' },
+      { to: '/responsibility', icon: BookOpen, labelKey: 'nav.responsibility', requiredModule: 'responsibility' },
       { to: '/inventory', icon: Database, labelKey: 'nav.inventory' },
       { to: '/monitoring', icon: Activity, labelKey: 'nav.monitoring', requiredModule: 'monitoring' },
       { to: '/patches', icon: Layers, labelKey: 'nav.patches' },
