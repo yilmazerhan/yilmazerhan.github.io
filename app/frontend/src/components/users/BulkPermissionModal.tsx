@@ -8,7 +8,7 @@ interface Props {
 }
 
 const MODULES = [
-  'worklog', 'kanban', 'inventory', 'releases', 'responsibility',
+  'worklog', 'kanban', 'inventory', 'monitoring', 'releases', 'responsibility',
   'user_management', 'email_workflows', 'jira_config', 'ssl_management', 'branding',
 ]
 const ACTIONS = ['view', 'create', 'edit', 'delete']
