@@ -21,6 +21,7 @@ ROLE_DEFAULTS: dict[str, dict[str, set[str]]] = {
         "inventory": {"create", "edit", "delete", "view"},
         "releases": {"create", "edit", "delete", "view"},
         "responsibility": {"create", "edit", "delete", "view"},
+        "monitoring": {"create", "edit", "delete", "view"},
     },
     "team_manager": {
         "worklog": {"create", "edit", "delete", "view"},
@@ -33,6 +34,8 @@ ROLE_DEFAULTS: dict[str, dict[str, set[str]]] = {
         "inventory": {"create", "edit", "delete", "view"},
         "releases": {"view"},
         "responsibility": {"view"},
+        # Stores SSH passwords and connects from the server to hosts it is given.
+        "monitoring": {"create", "edit", "delete", "view"},
     },
     "user": {
         "worklog": {"create", "view"},
@@ -45,6 +48,7 @@ ROLE_DEFAULTS: dict[str, dict[str, set[str]]] = {
         "inventory": {"view"},
         "releases": {"view"},
         "responsibility": {"view"},
+        "monitoring": set(),
     },
 }
 

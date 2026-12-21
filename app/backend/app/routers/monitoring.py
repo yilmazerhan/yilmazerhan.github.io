@@ -2,11 +2,14 @@
 import uuid
 import asyncio
 from typing import Annotated
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.core.dependencies import get_current_user, require_manager_or_above
+from app.core.dependencies import get_current_user, get_current_user_with_overrides, require_permission
+from app.core.exceptions import ForbiddenError
+from app.core.permissions import has_permission
+from app.core.rate_limit import limiter
 from app.core.security import encrypt_field, decrypt_field
 from app.database import get_db
 from app.models.monitoring import MonitoringTarget
@@ -15,6 +18,26 @@ from app.services.monitoring.service import serialize, run_target, lock_target, 
 
 router = APIRouter(prefix='/monitoring', tags=['monitoring'], dependencies=[Depends(get_current_user)])
 Db = Annotated[AsyncSession, Depends(get_db)]
+
+# The module stores SSH passwords and makes the server connect to hosts it is
+# given, so every endpoint is gated by the 'monitoring' permission module
+# (team managers and superadmins by default; per-user overrides on the
+# Permissions page).
+CanView = [Depends(require_permission('monitoring', 'view'))]
+CanCreate = [Depends(require_permission('monitoring', 'create'))]
+CanEdit = [Depends(require_permission('monitoring', 'edit'))]
+CanDelete = [Depends(require_permission('monitoring', 'delete'))]
+
+# Connecting to a caller-chosen host:port must not become a port scanner or an
+# SSH password-guessing relay.
+PROBE_RATE_LIMIT = '10/minute'
+
+
+async def require_create_or_edit(user_and_overrides=Depends(get_current_user_with_overrides)):
+    user, overrides = user_and_overrides
+    if not any(has_permission(user, overrides, 'monitoring', a) for a in ('create', 'edit')):
+        raise ForbiddenError("'monitoring' modülünde 'create' veya 'edit' yetkisi yok.")
+    return user
 
 class TargetSettings(BaseModel):
     name: str = Field(min_length=1, max_length=255)
@@ -79,16 +102,18 @@ class ConnectionTest(HostDiscovery):
     file_path: str = Field(DEFAULT_PATH, max_length=512)
     server_id: uuid.UUID | None = None
 
-@router.post('/discover-host-key')
-async def discover(body: HostDiscovery):
+@router.post('/discover-host-key', dependencies=[Depends(require_create_or_edit)])
+@limiter.limit(PROBE_RATE_LIMIT)
+async def discover(request: Request, body: HostDiscovery):
     try:
         async with _slots:
             return await asyncio.to_thread(discover_host_key, body.host.strip(), body.port)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
 
-@router.post('/test-connection')
-async def test_connection(body: ConnectionTest, db: Db):
+@router.post('/test-connection', dependencies=[Depends(require_create_or_edit)])
+@limiter.limit(PROBE_RATE_LIMIT)
+async def test_connection(request: Request, body: ConnectionTest, db: Db):
     try:
         host = validate_host(body.host.strip())
         key = normalize_key(body.host_key)
@@ -107,11 +132,11 @@ async def test_connection(body: ConnectionTest, db: Db):
     # Only status, fixed error code and hostname; no credentials or raw remote output.
     return {'status': result['status'], 'error': result.get('error'), 'exit_code': result.get('exit_code'), 'hostname': result.get('hostname') if result['status'] == 'online' else None}
 
-@router.get('/servers')
+@router.get('/servers', dependencies=CanView)
 async def list_servers(db: Db):
     return [serialize(s) for s in (await db.scalars(select(MonitoringTarget).order_by(MonitoringTarget.name))).all()]
 
-@router.post('/servers', status_code=201)
+@router.post('/servers', status_code=201, dependencies=CanCreate)
 async def create_server(body: TargetSettings, db: Db):
     target = MonitoringTarget(changes=[], samples=[], notes="")
     apply_settings(target, body)
@@ -119,7 +144,7 @@ async def create_server(body: TargetSettings, db: Db):
     await db.flush()
     return serialize(target)
 
-@router.put('/servers/{server_id}/settings')
+@router.put('/servers/{server_id}/settings', dependencies=CanEdit)
 async def update_settings(server_id: uuid.UUID, body: TargetSettings, db: Db):
     target = await get_target(db, server_id)
     apply_settings(target, body)
@@ -129,19 +154,19 @@ async def update_settings(server_id: uuid.UUID, body: TargetSettings, db: Db):
 class ServerNotes(BaseModel):
     notes: str = Field(max_length=2000)
 
-@router.patch('/servers/{server_id}/notes')
+@router.patch('/servers/{server_id}/notes', dependencies=CanEdit)
 async def update_notes(server_id: uuid.UUID, body: ServerNotes, db: Db):
     target = await get_target(db, server_id)
     target.notes = body.notes
     await db.flush()
     return serialize(target)
 
-@router.delete('/servers/{server_id}', status_code=204, dependencies=[Depends(require_manager_or_above)])
+@router.delete('/servers/{server_id}', status_code=204, dependencies=CanDelete)
 async def delete_server(server_id: uuid.UUID, db: Db):
     target = await get_target(db, server_id)
     await db.delete(target)
 
-@router.post('/servers/{server_id}/check')
+@router.post('/servers/{server_id}/check', dependencies=CanEdit)
 async def check_server(server_id: uuid.UUID, db: Db):
     target = await get_target(db, server_id)
     if not target.host_key or not target.password_encrypted:

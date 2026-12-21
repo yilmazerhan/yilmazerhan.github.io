@@ -20,6 +20,7 @@ export default function PermissionMatrixModal({ user, onClose }: Props) {
     { key: 'worklog', label: t('permissions.module_worklog') },
     { key: 'kanban', label: t('permissions.module_kanban') },
     { key: 'inventory', label: t('permissions.module_inventory') },
+    { key: 'monitoring', label: t('permissions.module_monitoring') },
     { key: 'releases', label: t('permissions.module_releases') },
     { key: 'responsibility', label: t('permissions.module_responsibility') },
     { key: 'user_management', label: t('permissions.module_user_management') },

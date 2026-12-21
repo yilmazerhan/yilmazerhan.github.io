@@ -336,6 +336,7 @@
     "module_jira_config": "Jira Configuration",
     "module_ssl_management": "SSL Management",
     "module_inventory": "Inventory",
+    "module_monitoring": "Server Monitoring",
     "module_releases": "Release Calendar",
     "module_responsibility": "Responsibility Matrix",
     "module_branding": "Branding",

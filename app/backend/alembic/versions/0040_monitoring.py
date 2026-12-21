@@ -7,6 +7,7 @@ Create Date: 2026-12-21 00:00:00.000000
 Replaces the feature branch's 0036_monitoring / 0037_monitoring_standalone,
 which both hung off 0035_releases (a second Alembic head next to
 0036_oauth_mcp) and only existed to build and then archive a V1 table.
+Also registers the 'monitoring' permission module.
 """
 from alembic import op
 import sqlalchemy as sa
@@ -19,6 +20,8 @@ depends_on = None
 
 
 def upgrade() -> None:
+    # Per-user overrides for the new permission module (Permissions page).
+    op.execute("ALTER TYPE permission_module ADD VALUE IF NOT EXISTS 'monitoring'")
     op.create_table(
         'monitoring_servers',
         sa.Column('id', postgresql.UUID(as_uuid=True), primary_key=True),
@@ -46,3 +49,5 @@ def downgrade() -> None:
     if op.get_bind().execute(sa.text('SELECT EXISTS (SELECT 1 FROM monitoring_servers)')).scalar():
         raise RuntimeError('monitoring_servers has records; back them up and remove them before downgrading.')
     op.drop_table('monitoring_servers')
+    # 'monitoring' stays in the permission_module enum: Postgres cannot drop an
+    # enum value, and an unused value is harmless.

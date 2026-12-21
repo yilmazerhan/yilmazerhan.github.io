@@ -6,6 +6,7 @@ import os
 import re
 import shlex
 import signal
+import socket
 import subprocess
 import tempfile
 from pathlib import Path
@@ -47,6 +48,33 @@ def validate_host(host: str) -> str:
         return host
 
 
+def _blocked(ip: ipaddress._BaseAddress) -> bool:
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return (ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip.is_reserved
+            or ip in ipaddress.ip_network('0.0.0.0/8'))
+
+
+def resolve_target(host: str) -> str:
+    """Resolve once and return the address to connect to.
+
+    Loopback (the app's own container), link-local (cloud metadata
+    169.254.169.254), unspecified, multicast and reserved addresses are
+    refused. Callers connect to the returned IP, not the name, so a DNS answer
+    cannot change between this check and the connection.
+    """
+    try:
+        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except (socket.gaierror, UnicodeError):
+        raise LookupError('Host could not be resolved') from None
+    ips = [ipaddress.ip_address(info[4][0].split('%')[0]) for info in infos]
+    if not ips:
+        raise LookupError('Host could not be resolved')
+    if any(_blocked(ip) for ip in ips):
+        raise ValueError('This address is not allowed for monitoring')
+    return str(ips[0])
+
+
 def normalize_key(key: str) -> str:
     if not key.strip():
         return ''
@@ -67,10 +95,14 @@ def discover_host_key(host: str, port: int) -> dict:
     host = validate_host(host)
     if not 1 <= port <= 65535:
         raise ValueError('Invalid port')
+    try:
+        host = resolve_target(host)
+    except LookupError:
+        raise ValueError('SSH host key could not be retrieved; check VPN, host and port') from None
     # Explicit host validation prevents command-option injection. No credentials are sent.
     try:
         with tempfile.TemporaryFile() as output:
-            result = subprocess.run(['sh', '-c', 'ulimit -f 64; exec "$@"', 'monitoring',
+            subprocess.run(['sh', '-c', 'ulimit -f 64; exec "$@"', 'monitoring',
                 'ssh-keyscan', '-T', '5', '-p', str(port), '-t', 'ed25519,ecdsa,rsa', host],
                 stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.DEVNULL, timeout=12)
             output.seek(0)
@@ -233,6 +265,12 @@ def probe(host: str, port: int, username: str, password: str | None, private_key
         return {'status': 'error', 'error': 'credentials_missing'}
     if password and ('\n' in password or '\r' in password or len(password.encode()) > 2048):
         return {'status': 'error', 'error': 'configuration'}
+    try:
+        host = resolve_target(host)
+    except LookupError:
+        return {'status': 'unreachable', 'error': 'network'}
+    except ValueError:
+        return {'status': 'error', 'error': 'address_not_allowed'}
     with tempfile.TemporaryDirectory(prefix='monitoring-') as tmp:
         known = Path(tmp)/'known_hosts'
         known.write_text((host if port == 22 else f'[{host}]:{port}')+' '+host_key+'\n', encoding='ascii')

@@ -26,6 +26,7 @@ class PermissionOverride(Base):
             "ssl_management",
             "branding",
             "inventory",
+            "monitoring",
             name="permission_module",
         ),
         nullable=False,

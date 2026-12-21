@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { useQuery } from '@tanstack/react-query'
 import axios from 'axios'
 import { useAuthStore } from '@/store/authStore'
+import { useMyEffectivePermissions } from '@/api/users'
 import {
   LayoutDashboard, ClipboardList, Kanban, Users, Users2,
   Mail, Settings, ScrollText, BarChart3, ShieldCheck, UserCircle, Keyboard, HardDriveDownload,
@@ -20,6 +21,8 @@ interface NavItem {
   icon: React.ComponentType<{ className?: string }>
   labelKey: string
   requiredRole?: string[]
+  /** Permission module whose 'view' right the item needs (role defaults + overrides). */
+  requiredModule?: string
 }
 
 interface NavGroup {
@@ -55,7 +58,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { to: '/responsibility', icon: BookOpen, labelKey: 'nav.responsibility' },
       { to: '/inventory', icon: Database, labelKey: 'nav.inventory' },
-      { to: '/monitoring', icon: Activity, labelKey: 'nav.monitoring' },
+      { to: '/monitoring', icon: Activity, labelKey: 'nav.monitoring', requiredModule: 'monitoring' },
       { to: '/patches', icon: Layers, labelKey: 'nav.patches' },
     ],
   },
@@ -85,6 +88,7 @@ export default function Sidebar({ open, onShortcutsOpen, onClose }: SidebarProps
   }
   const { t } = useTranslation()
   const user = useAuthStore((s) => s.user)
+  const { data: perms } = useMyEffectivePermissions()
 
   const { data: branding } = useQuery({
     queryKey: ['branding'],
@@ -118,7 +122,9 @@ export default function Sidebar({ open, onShortcutsOpen, onClose }: SidebarProps
       <nav className="flex-1 overflow-y-auto py-4 px-2 space-y-4">
         {NAV_GROUPS.map((group) => {
           const visibleItems = group.items.filter(
-            ({ requiredRole }) => !requiredRole || !user || requiredRole.includes(user.role)
+            ({ requiredRole, requiredModule }) =>
+              (!requiredRole || !user || requiredRole.includes(user.role)) &&
+              (!requiredModule || !!perms?.permissions?.[requiredModule]?.view)
           )
           if (visibleItems.length === 0) return null
           return (

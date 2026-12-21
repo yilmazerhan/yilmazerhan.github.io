@@ -5,7 +5,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     procps \
     openssh-client \
-    sshpass \
     postgresql-client && \
     rm -rf /var/lib/apt/lists/*
 
@@ -22,7 +21,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     procps \
     openssh-client \
-    sshpass \
     postgresql-client && \
     rm -rf /var/lib/apt/lists/*
 
