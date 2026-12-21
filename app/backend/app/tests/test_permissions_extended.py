@@ -259,3 +259,24 @@ class TestPermissionsExtended:
         assert perms3["user_management"]["view"] is False, (
             "After clearing overrides, user_management.view should revert to role default False."
         )
+
+    @pytest.mark.parametrize("module", ["releases", "responsibility"])
+    async def test_override_for_module_saves_and_reads_back(
+        self, client: AsyncClient, superadmin_user: User, regular_user: User, module: str
+    ):
+        """Every module in ROLE_DEFAULTS (and the frontend permission matrix) must be
+        storable in the permission_module enum; these two were missing and the PUT
+        returned 500."""
+        headers = await get_auth_headers(client, superadmin_user.email, "Admin123!")
+        put = await client.put(
+            f"/api/v1/permissions/users/{regular_user.id}",
+            headers=headers,
+            json={"overrides": [{"module": module, "action": "edit", "is_allowed": True}]},
+        )
+        assert put.status_code == 200, put.text
+
+        get = await client.get(f"/api/v1/permissions/users/{regular_user.id}", headers=headers)
+        assert get.status_code == 200, get.text
+        assert [(o["module"], o["action"], o["is_allowed"]) for o in get.json()] == [
+            (module, "edit", True)
+        ]
